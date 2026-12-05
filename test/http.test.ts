@@ -52,6 +52,7 @@ describe("MCP worker", () => {
     const hdr = JSON.parse(atob(r.headers.get("PAYMENT-REQUIRED")!));
     const body: any = await r.json();
     expect(body).toEqual(hdr);
+    expect(body.resource).toMatchObject({ url: "https://w.test/mcp", mimeType: "application/json" });
     expect(body.accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:8453", amount: "20000", payTo: ENV.PAY_TO, asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" });
     const r2 = await handle(post(call("ci_log_sieve", { log: "error x" })), ENV);
     expect(((await r2.json()) as any).accepts[0].amount).toBe("10000");

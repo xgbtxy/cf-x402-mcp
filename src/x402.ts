@@ -48,7 +48,12 @@ export function buildRequirements(env: X402Env, price: string, resource: string,
 }
 
 export function paymentRequiredResponse(req: PaymentRequirements, error = "payment required"): Response {
-  const body = { x402Version: 2, error, accepts: [req] };
+  const body = {
+    x402Version: 2,
+    error,
+    resource: { url: req.resource, description: req.description, mimeType: "application/json" },
+    accepts: [req],
+  };
   return new Response(JSON.stringify(body), {
     status: 402,
     headers: { "content-type": "application/json", "PAYMENT-REQUIRED": btoa(JSON.stringify(body)) },

@@ -183,6 +183,12 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
 async function route(request: Request, env: Env, fetcher: typeof fetch): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+  if (url.pathname === "/favicon.ico") {
+    return new Response(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0b0f14"/><text x="32" y="42" font-size="28" text-anchor="middle" fill="#7cf0b0" font-family="monospace">x4</text></svg>`,
+      { status: 200, headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } },
+    );
+  }
   if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env));
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/" || url.pathname === "/health") {
