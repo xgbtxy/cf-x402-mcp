@@ -63,7 +63,16 @@ export async function loadSignals(env: MarketEnv, fetcher: typeof fetch = fetch)
   return DEMO_SIGNALS;
 }
 
-export function queryEdge(file: SignalsFile, minEdge = 0, limit = 10): SignalsFile {
-  const signals = file.signals.filter((s) => s.edge >= minEdge).sort((a, b) => b.edge - a.edge).slice(0, Math.max(1, limit));
+export interface EdgeFilter { side?: string; city?: string; date?: string }
+
+export function queryEdge(file: SignalsFile, minEdge = 0, limit = 10, opts: EdgeFilter = {}): SignalsFile {
+  const side = opts.side?.trim().toLowerCase();
+  const city = opts.city?.trim().toLowerCase();
+  const date = opts.date?.trim();
+  const signals = file.signals
+    .filter((s) => s.edge >= minEdge)
+    .filter((s) => !side || String(s.side).toLowerCase() === side)
+    .filter((s) => !city || s.market.toLowerCase().includes(city))
+    .filter((s) => !date || s.date === date).sort((a, b) => b.edge - a.edge).slice(0, Math.max(1, limit));
   return { ...file, signals };
 }

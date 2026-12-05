@@ -54,3 +54,12 @@ Config (`wrangler.jsonc` vars / `.env.example`): `PAY_TO` (public 0x address —
 ## Layout
 
 `src/core/*` pure logic · `src/x402.ts` paywall · `src/tools.ts` MCP tools · `src/index.ts` Worker handler · `test/*` Vitest.
+
+## `/api/poly-signals` (P7 edge signals)
+
+`POST /api/poly-signals` — same x402 paywall ($0.01), `?sample=true` free, listed in `/openapi.json`. Optional body filters: `min_edge`, `limit`, `side` (YES/NO, case-insensitive), `city` (market-name substring, case-insensitive), `date` (exact). Same args on MCP tool `market_edge_feed`.
+
+```bash
+curl -X POST "https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals?sample=true" -H "content-type: application/json" -d '{"side":"YES","city":"demo"}'
+```
+Sync local signals to the Worker secret: `pwsh scripts/sync-signals.ps1 [-Force] [-DryRun]`. Registry publish: push a `v*` tag (`publish-mcp.yml`, GitHub OIDC).

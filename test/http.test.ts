@@ -195,5 +195,11 @@ describe("MCP worker", () => {
     expect(prevJson.total_available).toBe(2);
     expect(prevJson.signals).toHaveLength(1);
     expect(prevJson.signals[0].market).toBe("M2");
+
+    const llms = await handle(new Request("https://w.test/llms.txt"), ENV);
+    expect(llms.status).toBe(200);
+    const llmsText = await llms.text();
+    expect(llmsText).toContain("/mcp");
+    expect(llmsText).toContain("web_md_distill");
   });
 });

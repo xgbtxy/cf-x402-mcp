@@ -9,6 +9,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/ci-log-sieve": "ci_log_sieve",
   "/api/repo-sec-triage": "repo_sec_triage",
   "/api/market-edge-feed": "market_edge_feed",
+  "/api/poly-signals": "market_edge_feed",
   "/api/web-md-distill": "web_md_distill",
 };
 
@@ -104,6 +105,9 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       properties: {
         min_edge: { type: "number", minimum: 0, maximum: 1, description: "Minimum estimated edge threshold (0..1)" },
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Max signals to return" },
+        side: { type: "string", description: "Optional side filter, e.g. YES or NO (case-insensitive)" },
+        city: { type: "string", description: "Optional case-insensitive substring match on market name" },
+        date: { type: "string", description: "Optional exact match on signal date (e.g. 2026-12-06)" },
       },
     },
     res: {
@@ -170,7 +174,7 @@ export function openApiSpec(origin: string, env: Env) {
     openapi: "3.1.0",
     info: {
       title: "cf-x402-mcp",
-      version: "0.1.0",
+      version: "0.2.0",
       description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed).",
       "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), or POST /api/web-md-distill ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
@@ -215,6 +219,24 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   }
   if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env));
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
+  if (url.pathname === "/llms.txt") {
+    const lines = [
+      "# cf-x402-mcp",
+      "",
+      "> Pay-per-call MCP and REST developer tools settled in USDC on Base (eip155:8453) via x402 v2.",
+      "",
+      `- MCP Endpoint (Streamable HTTP): ${url.origin}/mcp`,
+      `- Discovery Manifest: ${url.origin}/.well-known/x402`,
+      `- OpenAPI 3.1 Spec: ${url.origin}/openapi.json`,
+      `- Free 1-Signal Preview: ${url.origin}/api/poly-signals/preview`,
+      "",
+      "## Tools",
+      ...(Object.keys(PRICES) as PaidTool[]).map((t) => `- \`${t}\` ($${PRICES[t]} USDC): ${TOOL_DESCRIPTIONS[t]}`),
+      "",
+      "Pass `{\"sample\": true}` in MCP `tools/call` or `?sample=true` on POST `/api/*` routes for free sample output.",
+    ];
+    return new Response(lines.join("\n"), { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
   if (url.pathname === "/" || url.pathname === "/health") {
     return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
   }

@@ -52,11 +52,12 @@ export async function runPaidTool(
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
   const file = await loadSignals(isSample ? {} : env, fetcher);
-  return queryEdge(file, minEdge, limit);
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return queryEdge(file, minEdge, limit, { side: str(args.side), city: str(args.city), date: str(args.date) });
 }
 
 export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpServer {
-  const s = new McpServer({ name: "cf-x402-mcp", version: "0.1.0" });
+  const s = new McpServer({ name: "cf-x402-mcp", version: "0.2.0" });
   const sample = z.boolean().optional().describe("true = free sample output on built-in input (no payment)");
 
   s.registerTool("ci_log_sieve", {
@@ -71,7 +72,7 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
 
   s.registerTool("market_edge_feed", {
     description: "Paid $0.01. Quant edge signals (signals_public.json schema); demo data if unconfigured.",
-    inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), sample },
+    inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), side: z.string().max(10).optional(), city: z.string().max(100).optional(), date: z.string().max(32).optional(), sample },
   }, async (args) => text(await runPaidTool("market_edge_feed", args, env, fetcher)));
 
   s.registerTool("web_md_distill", {
