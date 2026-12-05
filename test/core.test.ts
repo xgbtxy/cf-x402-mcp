@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { sieveCiLog } from "../src/core/ciLogSieve";
 import { triageSnippet } from "../src/core/repoSecTriage";
 import { loadSignals, queryEdge, normalizeSignals, DEMO_SIGNALS } from "../src/core/marketEdge";
+import { assertSafePublicHttpsUrl, distillHtmlToMarkdown, distillTarget } from "../src/core/webDistill";
 import { usdToAtomic, buildRequirements, isValidAddress, PLACEHOLDER_PAY_TO } from "../src/x402";
 
 const LOG = [
@@ -82,6 +83,37 @@ describe("marketEdge", () => {
     expect(normalizeSignals([{ market: "a", edge: 1 }], "binding")!.signals).toHaveLength(1);
     expect(normalizeSignals(null, "binding")).toBeNull();
     expect(normalizeSignals({ x: 1 }, "binding")).toBeNull();
+  });
+  it("preserves stats, disclaimer, and derives generated_at from signal ts", () => {
+    const f = normalizeSignals({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "Paris 4C", side: "YES", edge: 0.12, ts: "2026-12-05T15:32:33" }] }, "binding")!;
+    expect(f.disclaimer).toBe("sim");
+    expect(f.stats).toEqual({ open_trades: 25 });
+    expect(f.generated_at).toBe("2026-12-05T15:32:33");
+  });
+});
+
+describe("webDistill", () => {
+  it("strips boilerplate and extracts markdown, headings, and links", () => {
+    const html = `<title>Docs</title><nav>Skip</nav><main><h1>Intro</h1><p>Read <a href="https://a.test">Guide</a></p></main>`;
+    const r = distillHtmlToMarkdown(html, "https://a.test");
+    expect(r.title).toBe("Docs");
+    expect(r.markdown).toContain("# Intro");
+    expect(r.markdown).toContain("[Guide](https://a.test)");
+    expect(r.markdown).not.toContain("Skip");
+    expect(r.headings).toEqual([{ level: 1, text: "Intro" }]);
+  });
+  it("blocks private, loopback, and non-https URLs (SSRF guard)", () => {
+    expect(() => assertSafePublicHttpsUrl("http://example.com")).toThrow(/https/);
+    expect(() => assertSafePublicHttpsUrl("https://127.0.0.1/x")).toThrow(/private/);
+    expect(() => assertSafePublicHttpsUrl("https://169.254.169.254/latest")).toThrow(/private/);
+    expect(() => assertSafePublicHttpsUrl("https://localhost:8787")).toThrow(/private/);
+    expect(assertSafePublicHttpsUrl("https://docs.example.com/api").hostname).toBe("docs.example.com");
+  });
+  it("fetches public https url via fetcher", async () => {
+    const f = (async () => new Response("<main><h2>Hi</h2><p>Body</p></main>", { status: 200 })) as unknown as typeof fetch;
+    const r = await distillTarget({ url: "https://docs.example.com" }, f);
+    expect(r.markdown).toContain("## Hi");
+    expect(r.estimated_tokens).toBeGreaterThan(0);
   });
 });
 

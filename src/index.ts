@@ -7,6 +7,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/ci-log-sieve": "ci_log_sieve",
   "/api/repo-sec-triage": "repo_sec_triage",
   "/api/market-edge-feed": "market_edge_feed",
+  "/api/web-md-distill": "web_md_distill",
 };
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
@@ -113,6 +114,27 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       required: ["generated_at", "signals"],
     },
   },
+  web_md_distill: {
+    req: {
+      type: "object",
+      properties: {
+        url: { type: "string", format: "uri", description: "Public HTTPS URL to fetch and distill" },
+        html: { type: "string", description: "Raw HTML string to distill (alternative to url)" },
+        max_chars: { type: "integer", minimum: 500, maximum: 32000, description: "Max Markdown characters to return" },
+      },
+    },
+    res: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        markdown: { type: "string" },
+        estimated_tokens: { type: "integer" },
+        headings: { type: "array", items: { type: "object" } },
+        links: { type: "array", items: { type: "object" } },
+      },
+      required: ["markdown", "estimated_tokens"],
+    },
+  },
 };
 
 export function openApiSpec(origin: string, env: Env) {
@@ -148,7 +170,7 @@ export function openApiSpec(origin: string, env: Env) {
       title: "cf-x402-mcp",
       version: "0.1.0",
       description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed).",
-      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), or POST /api/market-edge-feed ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), or POST /api/web-md-distill ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
     },
     servers: [{ url: origin }],

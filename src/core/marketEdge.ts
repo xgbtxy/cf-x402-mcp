@@ -8,6 +8,8 @@ export interface Signal {
 
 export interface SignalsFile {
   generated_at: string;
+  disclaimer?: string;
+  stats?: Record<string, unknown>;
   signals: Signal[];
   source: "remote" | "binding" | "demo";
 }
@@ -30,7 +32,14 @@ export function normalizeSignals(data: unknown, source: SignalsFile["source"]): 
   const signals = arr.filter(
     (s): s is Signal => !!s && typeof s === "object" && typeof (s as Signal).market === "string" && typeof (s as Signal).edge === "number",
   );
-  return { generated_at: typeof d.generated_at === "string" ? d.generated_at : new Date(0).toISOString(), signals, source };
+  const latestTs = signals.map((s) => (typeof s.ts === "string" ? s.ts : "")).filter(Boolean).sort().pop();
+  return {
+    generated_at: typeof d.generated_at === "string" ? d.generated_at : (latestTs || new Date(0).toISOString()),
+    ...(typeof d.disclaimer === "string" ? { disclaimer: d.disclaimer } : {}),
+    ...(d.stats && typeof d.stats === "object" && !Array.isArray(d.stats) ? { stats: d.stats as Record<string, unknown> } : {}),
+    signals,
+    source,
+  };
 }
 
 export interface MarketEnv { SIGNALS_URL?: string; SIGNALS_JSON?: string; }

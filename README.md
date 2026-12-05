@@ -14,6 +14,7 @@ Stateless Streamable-HTTP MCP server (`POST /mcp`). Paid tool calls without paym
 | `ci_log_sieve` | 0.01 | Compress CI/build logs → root cause, failing steps/tests, deduped stack traces, fixes |
 | `repo_sec_triage` | 0.02 | Static triage of pasted code/diff/manifest → severity-ranked findings (secrets redacted) |
 | `market_edge_feed` | 0.01 | Edge signals in `signals_public.json` schema (`SIGNALS_JSON` / `SIGNALS_URL`, demo fallback) |
+| `web_md_distill` | 0.01 | Convert public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links (SSRF-guarded) |
 | `sample_tools` | free | Lists tools/prices and free preview calls |
 
 **Free at $0:** pass `"sample": true` to any paid tool (built-in input, no payment), or set `FREE_DRY_RUN=true` to disable the paywall entirely (testing).

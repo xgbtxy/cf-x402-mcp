@@ -3,13 +3,15 @@ import { z } from "zod";
 import { sieveCiLog } from "./core/ciLogSieve.js";
 import { triageSnippet } from "./core/repoSecTriage.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
+import { distillTarget } from "./core/webDistill.js";
 
-export const PRICES = { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01" } as const;
+export const PRICES = { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01" } as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
   ci_log_sieve: "Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
   repo_sec_triage: "Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
   market_edge_feed: "Quant edge signals (signals_public.json schema); demo data if unconfigured.",
+  web_md_distill: "Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -19,6 +21,7 @@ Error: expected 1 to equal 2
     at Object.<anonymous> (src/a.test.ts:3:9)
 ##[error]Process completed with exit code 1.`;
 export const SAMPLE_CODE = `const q = "SELECT * FROM users WHERE id=" + id;\nel.innerHTML = input;`;
+export const SAMPLE_HTML = `<main><h1>Example Docs</h1><p>Use <a href="/api">API</a> for <strong>fast</strong> queries.</p></main>`;
 
 const text = (o: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(o, null, 2) }] });
 
@@ -37,6 +40,14 @@ export async function runPaidTool(
   if (tool === "repo_sec_triage") {
     const code = typeof args.code === "string" && args.code ? args.code : SAMPLE_CODE;
     return triageSnippet(isSample ? SAMPLE_CODE : code);
+  }
+  if (tool === "web_md_distill") {
+    if (isSample) return distillTarget({ html: SAMPLE_HTML, url: "https://example.com/docs" }, fetcher);
+    return distillTarget({
+      url: typeof args.url === "string" ? args.url : undefined,
+      html: typeof args.html === "string" ? args.html : undefined,
+      max_chars: typeof args.max_chars === "number" ? args.max_chars : undefined,
+    }, fetcher);
   }
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
@@ -62,6 +73,11 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
     description: "Paid $0.01. Quant edge signals (signals_public.json schema); demo data if unconfigured.",
     inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), sample },
   }, async (args) => text(await runPaidTool("market_edge_feed", args, env, fetcher)));
+
+  s.registerTool("web_md_distill", {
+    description: "Paid $0.01. Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
+    inputSchema: { url: z.string().url().optional(), html: z.string().max(500_000).optional(), max_chars: z.number().int().min(500).max(32_000).optional(), sample },
+  }, async (args) => text(await runPaidTool("web_md_distill", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
     description: "Free. Lists paid tools, prices and a free sample call for each.",

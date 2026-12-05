@@ -23,7 +23,7 @@ const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
 describe("MCP worker", () => {
   it("health lists prices", async () => {
     const r = await handle(new Request("https://w.test/health"), ENV);
-    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01" } });
+    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01" } });
   });
   it("404 and 405 paths", async () => {
     expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
@@ -38,13 +38,13 @@ describe("MCP worker", () => {
     expect(i.status).toBe(200);
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "market_edge_feed", "repo_sec_triage", "sample_tools"]);
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill"]);
   });
   it("sample_tools is free", async () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
     expect(r.status).toBe(200);
     const j: any = await r.json();
-    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(3);
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(4);
   });
   it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
     const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
@@ -58,7 +58,7 @@ describe("MCP worker", () => {
     expect(((await r2.json()) as any).accepts[0].amount).toBe("10000");
   });
   it("sample:true is free for each paid tool", async () => {
-    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed"]) {
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill"]) {
       const r = await handle(post(call(n, { sample: true })), ENV);
       expect(r.status, n).toBe(200);
       const j: any = await r.json();
@@ -119,7 +119,7 @@ describe("MCP worker", () => {
     expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const m: any = await r.json();
     expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
-    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"]]);
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"]]);
     for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
@@ -181,5 +181,10 @@ describe("MCP worker", () => {
     }), ENV, f);
     expect(paid.status).toBe(200);
     expect(paid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+
+    const distillUnpaid = await handle(new Request("https://w.test/api/web-md-distill", { method: "POST", body: "{}" }), ENV);
+    expect(distillUnpaid.status).toBe(402);
+    const distillSample = await handle(new Request("https://w.test/api/web-md-distill?sample=true", { method: "POST" }), ENV);
+    expect(distillSample.status).toBe(200);
   });
 });
