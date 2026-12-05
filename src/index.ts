@@ -1,7 +1,13 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { buildServer, isPaidTool, PRICES, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
+import { buildServer, isPaidTool, PRICES, runPaidTool, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
 import { buildRequirements, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type X402Env } from "./x402.js";
 import type { MarketEnv } from "./core/marketEdge.js";
+
+const API_ROUTES: Record<string, PaidTool> = {
+  "/api/ci-log-sieve": "ci_log_sieve",
+  "/api/repo-sec-triage": "repo_sec_triage",
+  "/api/market-edge-feed": "market_edge_feed",
+};
 
 export type Env = X402Env & MarketEnv;
 
@@ -49,6 +55,49 @@ export function discoveryManifest(env: Env) {
   };
 }
 
+export function openApiSpec(origin: string, env: Env) {
+  const network = env.NETWORK || "eip155:8453";
+  const payTo = isValidAddress(env.PAY_TO) ? env.PAY_TO : PLACEHOLDER_PAY_TO;
+  const paths: Record<string, unknown> = {};
+  for (const [path, tool] of Object.entries(API_ROUTES)) {
+    paths[path] = {
+      post: {
+        operationId: tool,
+        summary: TOOL_DESCRIPTIONS[tool],
+        "x-payment-info": { price: PRICES[tool], currency: "USDC", network, asset: USDC_BASE, payTo },
+        requestBody: { required: false, content: { "application/json": { schema: { type: "object" } } } },
+        responses: { "200": { description: "Tool JSON result" }, "402": { description: "x402 Payment Required" } },
+      },
+    };
+  }
+  return {
+    openapi: "3.1.0",
+    info: { title: "cf-x402-mcp", version: "0.1.0", description: "x402 Base-USDC Paid MCP & REST developer tools." },
+    servers: [{ url: origin }],
+    paths,
+  };
+}
+
+async function gatePayment(request: Request, env: Env, tool: PaidTool, fetcher: typeof fetch): Promise<
+  { blocked: Response } | { settle: (() => Promise<Record<string, unknown> | null>) | null }
+> {
+  if (isFreeDryRun(env)) return { settle: null };
+  const req = buildRequirements(env, PRICES[tool], request.url, `cf-x402-mcp tool ${tool}`);
+  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) return { blocked: paymentRequiredResponse(req) };
+  const v = await verifyPayment(env, request.headers, req, fetcher);
+  if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error) };
+  return { settle: v.settle };
+}
+
+async function attachSettlement(res: Response, settle: (() => Promise<Record<string, unknown> | null>) | null): Promise<Response> {
+  if (!settle) return res;
+  const r = await settle();
+  if (!r) return res;
+  const h = new Headers(res.headers);
+  h.set("PAYMENT-RESPONSE", btoa(JSON.stringify(r)));
+  return new Response(res.body, { status: res.status, headers: h });
+}
+
 export async function handle(request: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
   return withCors(await route(request, env, fetcher));
 }
@@ -57,9 +106,29 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
   if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env));
+  if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/" || url.pathname === "/health") {
-    return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
+    return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
   }
+
+  const apiTool = API_ROUTES[url.pathname];
+  if (apiTool) {
+    if (request.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "POST, OPTIONS" } });
+    let body: Record<string, unknown> = {};
+    try { const raw = await request.text(); if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>; } catch {
+      return Response.json({ error: "invalid JSON body" }, { status: 400 });
+    }
+    const freeSample = url.searchParams.get("sample") === "true" || body.sample === true;
+    let settle: (() => Promise<Record<string, unknown> | null>) | null = null;
+    if (!freeSample) {
+      const gate = await gatePayment(request, env, apiTool, fetcher);
+      if ("blocked" in gate) return gate.blocked;
+      settle = gate.settle;
+    }
+    const out = await runPaidTool(apiTool, freeSample ? { ...body, sample: true } : body, env, fetcher);
+    return attachSettlement(Response.json(out), settle);
+  }
+
   if (url.pathname !== "/mcp") return new Response("not found", { status: 404 });
   if (request.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "POST, OPTIONS" } });
 
@@ -70,27 +139,17 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
 
   let settle: (() => Promise<Record<string, unknown> | null>) | null = null;
   const tool = paidToolOf(parsed);
-  if (tool && !isFreeDryRun(env)) {
-    const req = buildRequirements(env, PRICES[tool], request.url, `cf-x402-mcp tool ${tool}`);
-    if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) return paymentRequiredResponse(req);
-    const v = await verifyPayment(env, request.headers, req, fetcher);
-    if (!v.ok) return paymentRequiredResponse(req, v.error);
-    settle = v.settle;
+  if (tool) {
+    const gate = await gatePayment(request, env, tool, fetcher);
+    if ("blocked" in gate) return gate.blocked;
+    settle = gate.settle;
   }
 
   const server = buildServer(env, fetcher);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   const res = await transport.handleRequest(request);
-  if (settle) {
-    const r = await settle();
-    if (r) {
-      const h = new Headers(res.headers);
-      h.set("PAYMENT-RESPONSE", btoa(JSON.stringify(r)));
-      return new Response(res.body, { status: res.status, headers: h });
-    }
-  }
-  return res;
+  return attachSettlement(res, settle);
 }
 
 export default { fetch: (req: Request, env: Env) => handle(req, env) };

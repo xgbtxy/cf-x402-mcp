@@ -22,6 +22,28 @@ export const SAMPLE_CODE = `const q = "SELECT * FROM users WHERE id=" + id;\nel.
 
 const text = (o: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(o, null, 2) }] });
 
+export async function runPaidTool(
+  tool: PaidTool,
+  args: Record<string, unknown>,
+  env: MarketEnv,
+  fetcher: typeof fetch = fetch,
+): Promise<unknown> {
+  const isSample = args.sample === true;
+  if (tool === "ci_log_sieve") {
+    const log = typeof args.log === "string" && args.log ? args.log : SAMPLE_LOG;
+    const maxErr = typeof args.max_errors === "number" ? args.max_errors : undefined;
+    return sieveCiLog(isSample ? SAMPLE_LOG : log, maxErr);
+  }
+  if (tool === "repo_sec_triage") {
+    const code = typeof args.code === "string" && args.code ? args.code : SAMPLE_CODE;
+    return triageSnippet(isSample ? SAMPLE_CODE : code);
+  }
+  const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
+  const limit = typeof args.limit === "number" ? args.limit : 10;
+  const file = await loadSignals(isSample ? {} : env, fetcher);
+  return queryEdge(file, minEdge, limit);
+}
+
 export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpServer {
   const s = new McpServer({ name: "cf-x402-mcp", version: "0.1.0" });
   const sample = z.boolean().optional().describe("true = free sample output on built-in input (no payment)");
@@ -29,20 +51,17 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
   s.registerTool("ci_log_sieve", {
     description: "Paid $0.01. Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
     inputSchema: { log: z.string().max(2_000_000).optional(), max_errors: z.number().int().min(1).max(50).optional(), sample },
-  }, async ({ log, max_errors, sample }) => text(sieveCiLog(sample || !log ? SAMPLE_LOG : log, max_errors)));
+  }, async (args) => text(await runPaidTool("ci_log_sieve", args, env, fetcher)));
 
   s.registerTool("repo_sec_triage", {
     description: "Paid $0.02. Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
     inputSchema: { code: z.string().max(1_000_000).optional(), sample },
-  }, async ({ code, sample }) => text(triageSnippet(sample || !code ? SAMPLE_CODE : code)));
+  }, async (args) => text(await runPaidTool("repo_sec_triage", args, env, fetcher)));
 
   s.registerTool("market_edge_feed", {
     description: "Paid $0.01. Quant edge signals (signals_public.json schema); demo data if unconfigured.",
     inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), sample },
-  }, async ({ min_edge, limit, sample }) => {
-    const file = await loadSignals(sample ? {} : env, fetcher);
-    return text(queryEdge(file, min_edge ?? 0, limit ?? 10));
-  });
+  }, async (args) => text(await runPaidTool("market_edge_feed", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
     description: "Free. Lists paid tools, prices and a free sample call for each.",

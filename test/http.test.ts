@@ -150,4 +150,27 @@ describe("MCP worker", () => {
     const r = await handle(post(call("ci_log_sieve", { log: "x" }), { "X-PAYMENT": payHeader }), ENV, f);
     expect(r.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
     expect(r.headers.get("Access-Control-Expose-Headers")).toContain("PAYMENT-RESPONSE");
-  });});
+  });
+  it("GET /openapi.json serves x-payment-info routes and REST endpoints enforce x402", async () => {
+    const specRes = await handle(new Request("https://w.test/openapi.json"), ENV);
+    expect(specRes.status).toBe(200);
+    const spec = (await specRes.json()) as { openapi: string; paths: Record<string, { post: { "x-payment-info": { price: string; payTo: string } } }> };
+    expect(spec.openapi).toBe("3.1.0");
+    expect(spec.paths["/api/ci-log-sieve"].post["x-payment-info"].price).toBe("0.01");
+    expect(spec.paths["/api/ci-log-sieve"].post["x-payment-info"].payTo).toBe(ENV.PAY_TO);
+
+    const unpaid = await handle(new Request("https://w.test/api/ci-log-sieve", { method: "POST", body: "{}" }), ENV);
+    expect(unpaid.status).toBe(402);
+    expect(unpaid.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+
+    const freeSample = await handle(new Request("https://w.test/api/ci-log-sieve?sample=true", { method: "POST" }), ENV);
+    expect(freeSample.status).toBe(200);
+
+    const { f } = facilitator(true);
+    const paid = await handle(new Request("https://w.test/api/repo-sec-triage", {
+      method: "POST", headers: { "X-PAYMENT": payHeader, "content-type": "application/json" }, body: JSON.stringify({ code: "eval(x)" }),
+    }), ENV, f);
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+  });
+});
