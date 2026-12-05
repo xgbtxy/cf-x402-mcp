@@ -151,17 +151,25 @@ describe("MCP worker", () => {
     expect(r.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
     expect(r.headers.get("Access-Control-Expose-Headers")).toContain("PAYMENT-RESPONSE");
   });
-  it("GET /openapi.json serves x-payment-info routes and REST endpoints enforce x402", async () => {
+  it("GET /openapi.json serves x402scan-compliant spec and REST endpoints enforce 402 before validation", async () => {
     const specRes = await handle(new Request("https://w.test/openapi.json"), ENV);
     expect(specRes.status).toBe(200);
-    const spec = (await specRes.json()) as { openapi: string; paths: Record<string, { post: { "x-payment-info": { price: string; payTo: string } } }> };
+    const spec = (await specRes.json()) as {
+      openapi: string;
+      info: { "x-guidance": string };
+      paths: Record<string, { post: { "x-payment-info": { price: { mode: string; currency: string; amount: string }; protocols: Array<Record<string, unknown>> }; requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } }>;
+    };
     expect(spec.openapi).toBe("3.1.0");
-    expect(spec.paths["/api/ci-log-sieve"].post["x-payment-info"].price).toBe("0.01");
-    expect(spec.paths["/api/ci-log-sieve"].post["x-payment-info"].payTo).toBe(ENV.PAY_TO);
+    expect(spec.info["x-guidance"]).toContain("/api/ci-log-sieve");
+    const op = spec.paths["/api/ci-log-sieve"].post;
+    expect(op["x-payment-info"].price).toEqual({ mode: "fixed", currency: "USD", amount: "0.010000" });
+    expect(op["x-payment-info"].protocols).toEqual([{ x402: {} }]);
+    expect(op.requestBody.content["application/json"].schema.properties.log).toBeTruthy();
 
-    const unpaid = await handle(new Request("https://w.test/api/ci-log-sieve", { method: "POST", body: "{}" }), ENV);
-    expect(unpaid.status).toBe(402);
-    expect(unpaid.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    // Even malformed/empty body without payment must hit 402 before 400 validation
+    const unpaidBadBody = await handle(new Request("https://w.test/api/ci-log-sieve", { method: "POST", body: "not-json" }), ENV);
+    expect(unpaidBadBody.status).toBe(402);
+    expect(unpaidBadBody.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
 
     const freeSample = await handle(new Request("https://w.test/api/ci-log-sieve?sample=true", { method: "POST" }), ENV);
     expect(freeSample.status).toBe(200);

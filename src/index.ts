@@ -9,7 +9,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/market-edge-feed": "market_edge_feed",
 };
 
-export type Env = X402Env & MarketEnv;
+export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
 
 interface RpcCall { method?: string; params?: { name?: string; arguments?: { sample?: unknown } } }
 
@@ -55,24 +55,102 @@ export function discoveryManifest(env: Env) {
   };
 }
 
+const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
+  ci_log_sieve: {
+    req: {
+      type: "object",
+      properties: {
+        log: { type: "string", minLength: 1, description: "Raw CI, GitHub Actions, or build log text to compress" },
+        max_errors: { type: "integer", minimum: 1, maximum: 50, description: "Max distinct errors to return" },
+      },
+      required: ["log"],
+    },
+    res: {
+      type: "object",
+      properties: {
+        total_lines: { type: "integer" },
+        kept_lines: { type: "integer" },
+        root_cause: { type: "string" },
+        errors: { type: "array", items: { type: "object" } },
+        remediation: { type: "array", items: { type: "string" } },
+      },
+      required: ["total_lines", "root_cause", "errors"],
+    },
+  },
+  repo_sec_triage: {
+    req: {
+      type: "object",
+      properties: {
+        code: { type: "string", minLength: 1, description: "Source code, diff, or manifest snippet to triage" },
+      },
+      required: ["code"],
+    },
+    res: {
+      type: "object",
+      properties: {
+        finding_count: { type: "integer" },
+        highest_severity: { type: "string" },
+        findings: { type: "array", items: { type: "object" } },
+      },
+      required: ["finding_count", "findings"],
+    },
+  },
+  market_edge_feed: {
+    req: {
+      type: "object",
+      properties: {
+        min_edge: { type: "number", minimum: 0, maximum: 1, description: "Minimum estimated edge threshold (0..1)" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max signals to return" },
+      },
+    },
+    res: {
+      type: "object",
+      properties: {
+        generated_at: { type: "string" },
+        source: { type: "string" },
+        signals: { type: "array", items: { type: "object" } },
+      },
+      required: ["generated_at", "signals"],
+    },
+  },
+};
+
 export function openApiSpec(origin: string, env: Env) {
-  const network = env.NETWORK || "eip155:8453";
-  const payTo = isValidAddress(env.PAY_TO) ? env.PAY_TO : PLACEHOLDER_PAY_TO;
   const paths: Record<string, unknown> = {};
   for (const [path, tool] of Object.entries(API_ROUTES)) {
+    const amount = Number(PRICES[tool]).toFixed(6);
     paths[path] = {
       post: {
         operationId: tool,
         summary: TOOL_DESCRIPTIONS[tool],
-        "x-payment-info": { price: PRICES[tool], currency: "USDC", network, asset: USDC_BASE, payTo },
-        requestBody: { required: false, content: { "application/json": { schema: { type: "object" } } } },
-        responses: { "200": { description: "Tool JSON result" }, "402": { description: "x402 Payment Required" } },
+        tags: ["Developer Tools", "MCP"],
+        "x-payment-info": {
+          price: { mode: "fixed", currency: "USD", amount },
+          protocols: [{ x402: {} }],
+        },
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: API_SCHEMAS[tool].req } },
+        },
+        responses: {
+          "200": {
+            description: "Successful tool JSON response",
+            content: { "application/json": { schema: API_SCHEMAS[tool].res } },
+          },
+          "402": { description: "Payment Required" },
+        },
       },
     };
   }
   return {
     openapi: "3.1.0",
-    info: { title: "cf-x402-mcp", version: "0.1.0", description: "x402 Base-USDC Paid MCP & REST developer tools." },
+    info: {
+      title: "cf-x402-mcp",
+      version: "0.1.0",
+      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed).",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), or POST /api/market-edge-feed ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
+    },
     servers: [{ url: origin }],
     paths,
   };
@@ -114,18 +192,18 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   const apiTool = API_ROUTES[url.pathname];
   if (apiTool) {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "POST, OPTIONS" } });
-    let body: Record<string, unknown> = {};
-    try { const raw = await request.text(); if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>; } catch {
-      return Response.json({ error: "invalid JSON body" }, { status: 400 });
-    }
-    const freeSample = url.searchParams.get("sample") === "true" || body.sample === true;
+    const sampleQuery = url.searchParams.get("sample") === "true";
     let settle: (() => Promise<Record<string, unknown> | null>) | null = null;
-    if (!freeSample) {
+    if (!sampleQuery) {
       const gate = await gatePayment(request, env, apiTool, fetcher);
       if ("blocked" in gate) return gate.blocked;
       settle = gate.settle;
     }
-    const out = await runPaidTool(apiTool, freeSample ? { ...body, sample: true } : body, env, fetcher);
+    let body: Record<string, unknown> = {};
+    try { const raw = await request.text(); if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>; } catch {
+      return Response.json({ error: "invalid JSON body" }, { status: 400 });
+    }
+    const out = await runPaidTool(apiTool, sampleQuery ? { ...body, sample: true } : body, env, fetcher);
     return attachSettlement(Response.json(out), settle);
   }
 
