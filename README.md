@@ -1,9 +1,29 @@
 # cf-x402-mcp — Paid MCP tools on Cloudflare Workers (x402, Base USDC)
 
+[![CI](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml)
+[![x402scan](https://img.shields.io/badge/x402scan-4%2F4%20registered-brightgreen)](https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 Stateless Streamable-HTTP MCP server (`POST /mcp`). Paid tool calls without payment get an HTTP `402` with a `PAYMENT-REQUIRED` header (x402 v2, scheme `exact`, USDC on Base `eip155:8453`). Payments are verified and settled through a configurable x402 facilitator.
 
 - **Live Endpoint**: `https://cf-x402-mcp.yan8925298.workers.dev/mcp`
 - **Discovery Manifest**: `https://cf-x402-mcp.yan8925298.workers.dev/.well-known/x402`
+- **OpenAPI 3.1 Spec**: `https://cf-x402-mcp.yan8925298.workers.dev/openapi.json`
+- **x402scan Directory**: `https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec`
+- **Free 1-Signal Preview**: `GET https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals/preview`
+
+## Quick Try (`curl` & MCP Client)
+```bash
+# Free sample call ($0)
+curl -X POST "https://cf-x402-mcp.yan8925298.workers.dev/api/ci-log-sieve?sample=true"
+
+# Free 1-signal preview from quant edge feed ($0)
+curl "https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals/preview"
+```
+MCP client config (`mcpServers`):
+```json
+{ "cf-x402-mcp": { "type": "http", "url": "https://cf-x402-mcp.yan8925298.workers.dev/mcp" } }
+```
 
 > Note: `agents@0.35` ships only the x402 *client* (`agents/x402`); there is no server-side `withX402`/`paidTool`, so this project implements a small paywall in `src/x402.ts` (no extra deps) in front of the `@modelcontextprotocol/sdk` `WebStandardStreamableHTTPServerTransport`.
 

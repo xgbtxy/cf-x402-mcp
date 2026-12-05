@@ -1,7 +1,9 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildServer, isPaidTool, PRICES, runPaidTool, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
 import { buildRequirements, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type X402Env } from "./x402.js";
-import type { MarketEnv } from "./core/marketEdge.js";
+import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
+
+const reqPathPreview = (p: string) => p === "/api/poly-signals/preview";
 
 const API_ROUTES: Record<string, PaidTool> = {
   "/api/ci-log-sieve": "ci_log_sieve",
@@ -214,7 +216,17 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env));
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/" || url.pathname === "/health") {
-    return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
+    return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
+  }
+  if (reqPathPreview(url.pathname) && request.method === "GET") {
+    const file = await loadSignals(env, fetcher);
+    const top1 = queryEdge(file, 0, 1);
+    return Response.json({
+      ...top1,
+      preview: true,
+      total_available: file.signals.length,
+      upgrade: "POST /api/market-edge-feed ($0.01 Base USDC via x402) or MCP tool market_edge_feed for full feed",
+    });
   }
 
   const apiTool = API_ROUTES[url.pathname];

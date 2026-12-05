@@ -186,5 +186,14 @@ describe("MCP worker", () => {
     expect(distillUnpaid.status).toBe(402);
     const distillSample = await handle(new Request("https://w.test/api/web-md-distill?sample=true", { method: "POST" }), ENV);
     expect(distillSample.status).toBe(200);
+
+    const sigEnv: Env = { ...ENV, SIGNALS_JSON: JSON.stringify({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "M1", side: "YES", edge: 0.1 }, { market: "M2", side: "NO", edge: 0.5 }] }) };
+    const prev = await handle(new Request("https://w.test/api/poly-signals/preview"), sigEnv);
+    expect(prev.status).toBe(200);
+    const prevJson = (await prev.json()) as { preview: boolean; total_available: number; signals: Array<{ market: string }> };
+    expect(prevJson.preview).toBe(true);
+    expect(prevJson.total_available).toBe(2);
+    expect(prevJson.signals).toHaveLength(1);
+    expect(prevJson.signals[0].market).toBe("M2");
   });
 });
