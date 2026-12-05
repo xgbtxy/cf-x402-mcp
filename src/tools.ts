@@ -1,0 +1,55 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { sieveCiLog } from "./core/ciLogSieve.js";
+import { triageSnippet } from "./core/repoSecTriage.js";
+import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
+
+export const PRICES = { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01" } as const;
+export type PaidTool = keyof typeof PRICES;
+export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
+  ci_log_sieve: "Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
+  repo_sec_triage: "Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
+  market_edge_feed: "Quant edge signals (signals_public.json schema); demo data if unconfigured.",
+};
+export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
+
+export const SAMPLE_LOG = `##[group]Run npm test
+FAIL src/a.test.ts
+Error: expected 1 to equal 2
+    at Object.<anonymous> (src/a.test.ts:3:9)
+##[error]Process completed with exit code 1.`;
+export const SAMPLE_CODE = `const q = "SELECT * FROM users WHERE id=" + id;\nel.innerHTML = input;`;
+
+const text = (o: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(o, null, 2) }] });
+
+export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpServer {
+  const s = new McpServer({ name: "cf-x402-mcp", version: "0.1.0" });
+  const sample = z.boolean().optional().describe("true = free sample output on built-in input (no payment)");
+
+  s.registerTool("ci_log_sieve", {
+    description: "Paid $0.01. Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
+    inputSchema: { log: z.string().max(2_000_000).optional(), max_errors: z.number().int().min(1).max(50).optional(), sample },
+  }, async ({ log, max_errors, sample }) => text(sieveCiLog(sample || !log ? SAMPLE_LOG : log, max_errors)));
+
+  s.registerTool("repo_sec_triage", {
+    description: "Paid $0.02. Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
+    inputSchema: { code: z.string().max(1_000_000).optional(), sample },
+  }, async ({ code, sample }) => text(triageSnippet(sample || !code ? SAMPLE_CODE : code)));
+
+  s.registerTool("market_edge_feed", {
+    description: "Paid $0.01. Quant edge signals (signals_public.json schema); demo data if unconfigured.",
+    inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), sample },
+  }, async ({ min_edge, limit, sample }) => {
+    const file = await loadSignals(sample ? {} : env, fetcher);
+    return text(queryEdge(file, min_edge ?? 0, limit ?? 10));
+  });
+
+  s.registerTool("sample_tools", {
+    description: "Free. Lists paid tools, prices and a free sample call for each.",
+    inputSchema: {},
+  }, async () => text({
+    tools: Object.entries(PRICES).map(([name, usd]) => ({ name, price_usdc: usd, free_preview: { name, arguments: { sample: true } } })),
+    payment: "x402, USDC on Base; unpaid calls receive HTTP 402 with PAYMENT-REQUIRED header",
+  }));
+  return s;
+}

@@ -1,0 +1,60 @@
+export interface Signal {
+  market: string;
+  side: "YES" | "NO" | string;
+  edge: number; // estimated edge, 0..1
+  confidence?: number;
+  [k: string]: unknown;
+}
+
+export interface SignalsFile {
+  generated_at: string;
+  signals: Signal[];
+  source: "remote" | "binding" | "demo";
+}
+
+export const DEMO_SIGNALS: SignalsFile = {
+  generated_at: "2026-01-01T00:00:00Z",
+  source: "demo",
+  signals: [
+    { market: "demo-market-a", side: "YES", edge: 0.07, confidence: 0.62 },
+    { market: "demo-market-b", side: "NO", edge: 0.04, confidence: 0.55 },
+    { market: "demo-market-c", side: "YES", edge: 0.02, confidence: 0.5 },
+  ],
+};
+
+export function normalizeSignals(data: unknown, source: SignalsFile["source"]): SignalsFile | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  const arr = Array.isArray(d) ? d : d.signals;
+  if (!Array.isArray(arr)) return null;
+  const signals = arr.filter(
+    (s): s is Signal => !!s && typeof s === "object" && typeof (s as Signal).market === "string" && typeof (s as Signal).edge === "number",
+  );
+  return { generated_at: typeof d.generated_at === "string" ? d.generated_at : new Date(0).toISOString(), signals, source };
+}
+
+export interface MarketEnv { SIGNALS_URL?: string; SIGNALS_JSON?: string; }
+
+export async function loadSignals(env: MarketEnv, fetcher: typeof fetch = fetch): Promise<SignalsFile> {
+  if (env.SIGNALS_JSON) {
+    try {
+      const n = normalizeSignals(JSON.parse(env.SIGNALS_JSON), "binding");
+      if (n) return n;
+    } catch { /* fall through */ }
+  }
+  if (env.SIGNALS_URL && /^https:\/\//.test(env.SIGNALS_URL)) {
+    try {
+      const r = await fetcher(env.SIGNALS_URL);
+      if (r.ok) {
+        const n = normalizeSignals(await r.json(), "remote");
+        if (n) return n;
+      }
+    } catch { /* fall through */ }
+  }
+  return DEMO_SIGNALS;
+}
+
+export function queryEdge(file: SignalsFile, minEdge = 0, limit = 10): SignalsFile {
+  const signals = file.signals.filter((s) => s.edge >= minEdge).sort((a, b) => b.edge - a.edge).slice(0, Math.max(1, limit));
+  return { ...file, signals };
+}

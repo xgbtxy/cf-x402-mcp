@@ -1,0 +1,153 @@
+import { describe, it, expect } from "vitest";
+import { handle, type Env } from "../src/index";
+
+const HDR = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+const rpc = (method: string, params?: unknown, id = 1) => ({ jsonrpc: "2.0", id, method, params });
+const post = (body: unknown, headers: Record<string, string> = {}) =>
+  new Request("https://w.test/mcp", { method: "POST", headers: { ...HDR, ...headers }, body: JSON.stringify(body) });
+const call = (name: string, args: unknown) => rpc("tools/call", { name, arguments: args });
+const payHeader = btoa(JSON.stringify({ x402Version: 2, payload: { sig: "x" } }));
+
+function facilitator(valid: boolean) {
+  const calls: string[] = [];
+  const f = (async (u: string | URL | Request) => {
+    const url = String(u);
+    calls.push(url);
+    if (url.endsWith("/verify")) return Response.json({ isValid: valid, invalidReason: valid ? undefined : "bad_sig" });
+    return Response.json({ success: true, transaction: "0xabc" });
+  }) as unknown as typeof fetch;
+  return { f, calls };
+}
+const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
+
+describe("MCP worker", () => {
+  it("health lists prices", async () => {
+    const r = await handle(new Request("https://w.test/health"), ENV);
+    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01" } });
+  });
+  it("404 and 405 paths", async () => {
+    expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
+    expect((await handle(new Request("https://w.test/mcp"), ENV)).status).toBe(405);
+  });
+  it("400 on bad JSON", async () => {
+    const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
+    expect(r.status).toBe(400);
+  });
+  it("initialize and tools/list are free and expose 4 tools", async () => {
+    const i = await handle(post(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })), ENV);
+    expect(i.status).toBe(200);
+    const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
+    const j: any = await l.json();
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "market_edge_feed", "repo_sec_triage", "sample_tools"]);
+  });
+  it("sample_tools is free", async () => {
+    const r = await handle(post(call("sample_tools", {})), ENV);
+    expect(r.status).toBe(200);
+    const j: any = await r.json();
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(3);
+  });
+  it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
+    const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
+    expect(r.status).toBe(402);
+    const hdr = JSON.parse(atob(r.headers.get("PAYMENT-REQUIRED")!));
+    const body: any = await r.json();
+    expect(body).toEqual(hdr);
+    expect(body.accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:8453", amount: "20000", payTo: ENV.PAY_TO, asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" });
+    const r2 = await handle(post(call("ci_log_sieve", { log: "error x" })), ENV);
+    expect(((await r2.json()) as any).accepts[0].amount).toBe("10000");
+  });
+  it("sample:true is free for each paid tool", async () => {
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed"]) {
+      const r = await handle(post(call(n, { sample: true })), ENV);
+      expect(r.status, n).toBe(200);
+      const j: any = await r.json();
+      expect(j.result.content[0].text.length).toBeGreaterThan(10);
+    }
+  });
+  it("batch containing a paid call is gated", async () => {
+    const r = await handle(post([call("sample_tools", {}), call("ci_log_sieve", { log: "x" }, )]), ENV);
+    expect(r.status).toBe(402);
+  });
+  it("valid payment runs the tool and settles", async () => {
+    const { f, calls } = facilitator(true);
+    const r = await handle(post(call("repo_sec_triage", { code: "eval(x)\nel.innerHTML=y" }), { "PAYMENT-SIGNATURE": payHeader }), ENV, f);
+    expect(r.status).toBe(200);
+    const j: any = await r.json();
+    const out = JSON.parse(j.result.content[0].text);
+    expect(out.verdict).toBe("block");
+    expect(calls.map((c) => c.split("/").pop())).toEqual(["verify", "settle"]);
+    expect(JSON.parse(atob(r.headers.get("PAYMENT-RESPONSE")!)).transaction).toBe("0xabc");
+  });
+  it("X-PAYMENT legacy header accepted; ci_log_sieve output structure", async () => {
+    const { f } = facilitator(true);
+    const r = await handle(post(call("ci_log_sieve", { log: "##[group]Build\nerror TS2304: x\n##[error]Process completed with exit code 2." }), { "X-PAYMENT": payHeader }), ENV, f);
+    const out = JSON.parse(((await r.json()) as any).result.content[0].text);
+    expect(out.failing_steps).toEqual(["Build"]);
+    expect(out.root_cause).toContain("TS2304");
+  });
+  it("market_edge_feed serves configured SIGNALS_JSON when paid", async () => {
+    const { f } = facilitator(true);
+    const env = { ...ENV, SIGNALS_JSON: JSON.stringify({ signals: [{ market: "zz", side: "YES", edge: 0.5 }] }) };
+    const r = await handle(post(call("market_edge_feed", { min_edge: 0.1 }), { "X-PAYMENT": payHeader }), env, f);
+    const out = JSON.parse(((await r.json()) as any).result.content[0].text);
+    expect(out.source).toBe("binding");
+    expect(out.signals[0].market).toBe("zz");
+  });
+  it("invalid payment gets 402 with reason and does not settle or run tool", async () => {
+    const { f, calls } = facilitator(false);
+    const r = await handle(post(call("ci_log_sieve", { log: "x" }), { "X-PAYMENT": payHeader }), ENV, f);
+    expect(r.status).toBe(402);
+    expect(((await r.json()) as any).error).toBe("bad_sig");
+    expect(calls).toHaveLength(1);
+  });
+  it("malformed payment header and facilitator outage -> 402", async () => {
+    const r = await handle(post(call("ci_log_sieve", { log: "x" }), { "X-PAYMENT": "%%%" }), ENV);
+    expect(r.status).toBe(402);
+    const down = (async () => { throw new Error("x"); }) as unknown as typeof fetch;
+    const r2 = await handle(post(call("ci_log_sieve", { log: "x" }), { "X-PAYMENT": payHeader }), ENV, down);
+    expect(((await r2.json()) as any).error).toBe("facilitator unreachable");
+  });
+  it("FREE_DRY_RUN=true makes paid tools free with real input", async () => {
+    const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), { ...ENV, FREE_DRY_RUN: "true" });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(((await r.json()) as any).result.content[0].text).verdict).toBe("block");
+  });
+  it("GET /.well-known/x402 returns accurate manifest", async () => {
+    const r = await handle(new Request("https://w.test/.well-known/x402"), { ...ENV, FACILITATOR_URL: "https://fac.test/x/" });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    const m: any = await r.json();
+    expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"]]);
+    for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
+  });
+  it("manifest reflects FREE_DRY_RUN", async () => {
+    const m: any = await (await handle(new Request("https://w.test/.well-known/x402"), { ...ENV, FREE_DRY_RUN: "true" })).json();
+    expect(m.freeDryRun).toBe(true);
+  });
+  it("OPTIONS preflight returns 204 with CORS headers on all paths", async () => {
+    for (const p of ["/", "/health", "/.well-known/x402", "/mcp"]) {
+      const r = await handle(new Request("https://w.test" + p, { method: "OPTIONS" }), ENV);
+      expect(r.status, p).toBe(204);
+      expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      expect(r.headers.get("Access-Control-Allow-Methods")).toBe("GET, POST, OPTIONS");
+      expect(r.headers.get("Access-Control-Allow-Headers")).toBe("Content-Type, Accept, Mcp-Session-Id, PAYMENT-SIGNATURE, X-PAYMENT");
+      expect(r.headers.get("Access-Control-Expose-Headers")).toBe("PAYMENT-REQUIRED, PAYMENT-RESPONSE, Mcp-Session-Id");
+    }
+  });
+  it("402, 200, 404 and 405 responses expose CORS headers", async () => {
+    const r = await handle(post(call("ci_log_sieve", { log: "x" })), ENV);
+    expect(r.status).toBe(402);
+    expect(r.headers.get("Access-Control-Expose-Headers")).toContain("PAYMENT-REQUIRED");
+    expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(r.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    for (const res of [await handle(new Request("https://w.test/health"), ENV), await handle(new Request("https://w.test/x"), ENV), await handle(new Request("https://w.test/mcp"), ENV), await handle(post(call("sample_tools", {})), ENV)]) {
+      expect(res.headers.get("Access-Control-Expose-Headers")).toBe("PAYMENT-REQUIRED, PAYMENT-RESPONSE, Mcp-Session-Id");
+    }
+  });
+  it("paid response exposes PAYMENT-RESPONSE with CORS", async () => {
+    const { f } = facilitator(true);
+    const r = await handle(post(call("ci_log_sieve", { log: "x" }), { "X-PAYMENT": payHeader }), ENV, f);
+    expect(r.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(r.headers.get("Access-Control-Expose-Headers")).toContain("PAYMENT-RESPONSE");
+  });});

@@ -1,0 +1,104 @@
+import { describe, it, expect } from "vitest";
+import { sieveCiLog } from "../src/core/ciLogSieve";
+import { triageSnippet } from "../src/core/repoSecTriage";
+import { loadSignals, queryEdge, normalizeSignals, DEMO_SIGNALS } from "../src/core/marketEdge";
+import { usdToAtomic, buildRequirements, isValidAddress, PLACEHOLDER_PAY_TO } from "../src/x402";
+
+const LOG = [
+  "2026-01-01T00:00:00.1Z ##[group]Run npm test",
+  "2026-01-01T00:00:01Z \u001b[31mFAIL\u001b[0m src/a.test.ts",
+  "Error: Cannot find module 'foo'",
+  "    at Object.<anonymous> (a.js:1:1)",
+  "    at Module._compile (node:internal:2:2)",
+  "Error: Cannot find module 'foo'",
+  "    at Object.<anonymous> (a.js:1:1)",
+  "    at Module._compile (node:internal:2:2)",
+  ...Array(50).fill("ok noise line"),
+  "##[error]Process completed with exit code 1.",
+].join("\n");
+
+describe("ciLogSieve", () => {
+  const r = sieveCiLog(LOG);
+  it("finds root cause, skipping cascade exit-code line", () => expect(r.root_cause).toBe("Error: Cannot find module 'foo'"));
+  it("dedupes repeated errors with counts", () => expect(r.errors.find((e) => e.text.includes("foo"))!.count).toBe(2));
+  it("dedupes stack traces", () => { expect(r.stack_traces).toHaveLength(1); expect(r.stack_traces[0].count).toBe(2); });
+  it("captures failing step and test, strips ANSI", () => { expect(r.failing_steps).toEqual(["Run npm test"]); expect(r.failing_tests).toEqual(["src/a.test.ts"]); });
+  it("compresses and gives remediation", () => { expect(r.compression_ratio).toBeGreaterThan(0.8); expect(r.remediation.join()).toMatch(/npm ci/); });
+  it("handles empty / clean logs", () => {
+    const e = sieveCiLog("");
+    expect(e.root_cause).toBeNull();
+    expect(e.remediation[0]).toMatch(/No error signatures/);
+    expect(sieveCiLog("all good\nbuild ok").errors).toEqual([]);
+  });
+  it("respects maxErrors", () => expect(sieveCiLog("error a\nerror b\nerror c", 2).errors).toHaveLength(2));
+});
+
+const FAKE = "AK" + "IA" + "ABCDEFGHIJKLMNOP";
+describe("repoSecTriage", () => {
+  it("ranks critical first and redacts secrets", () => {
+    const code = `el.innerHTML = x;\nconst password = "supersecretvalue123";\nkey = "${FAKE}"\neval(y)`;
+    const r = triageSnippet(code);
+    expect(r.verdict).toBe("block");
+    expect(r.findings[0].severity).toBe("critical");
+    expect(r.findings.map((f) => f.rule)).toEqual(expect.arrayContaining(["aws-access-key", "generic-secret-assignment", "eval-usage", "xss-sink"]));
+    expect(JSON.stringify(r)).not.toContain("supersecretvalue123");
+    expect(JSON.stringify(r)).not.toContain(FAKE);
+  });
+  it("detects SQLi, SSRF, TLS, curl|sh, unpinned action", () => {
+    const r = triageSnippet(`db.query("SELECT * FROM t WHERE id=" + id)\nfetch(req.query.u)\nrejectUnauthorized: false\ncurl http://x | sh\nuses: foo/bar@main`);
+    expect(r.findings.map((f) => f.rule).sort()).toEqual(["curl-pipe-shell", "insecure-tls", "sql-injection", "ssrf-sink", "unpinned-action"]);
+    expect(r.verdict).toBe("block");
+  });
+  it("passes clean code", () => {
+    const r = triageSnippet("const a = 1 + 2;");
+    expect(r).toMatchObject({ total_findings: 0, verdict: "pass" });
+  });
+  it("review verdict for medium only", () => expect(triageSnippet("chmod 777 x").verdict).toBe("review"));
+});
+
+describe("marketEdge", () => {
+  const good = JSON.stringify({ generated_at: "t", signals: [{ market: "a", side: "YES", edge: 0.1 }, { market: "b", side: "NO", edge: 0.3 }, { bad: 1 }] });
+  it("falls back to demo when unconfigured", async () => expect(await loadSignals({})).toBe(DEMO_SIGNALS));
+  it("reads SIGNALS_JSON binding and filters invalid rows", async () => {
+    const f = await loadSignals({ SIGNALS_JSON: good });
+    expect(f.source).toBe("binding");
+    expect(f.signals).toHaveLength(2);
+  });
+  it("reads remote URL via fetcher; https only; falls back on error", async () => {
+    const ok = (async () => new Response(good)) as unknown as typeof fetch;
+    expect((await loadSignals({ SIGNALS_URL: "https://x.test/s.json" }, ok)).source).toBe("remote");
+    expect((await loadSignals({ SIGNALS_URL: "http://x.test/s.json" }, ok)).source).toBe("demo");
+    const bad = (async () => { throw new Error("net"); }) as unknown as typeof fetch;
+    expect((await loadSignals({ SIGNALS_URL: "https://x.test/s.json" }, bad)).source).toBe("demo");
+    expect((await loadSignals({ SIGNALS_JSON: "{not json" })).source).toBe("demo");
+  });
+  it("queryEdge sorts, filters, limits", () => {
+    const f = normalizeSignals(JSON.parse(good), "binding")!;
+    expect(queryEdge(f, 0, 10).signals[0].market).toBe("b");
+    expect(queryEdge(f, 0.2).signals).toHaveLength(1);
+    expect(queryEdge(f, 0, 1).signals).toHaveLength(1);
+  });
+  it("accepts bare array and rejects junk", () => {
+    expect(normalizeSignals([{ market: "a", edge: 1 }], "binding")!.signals).toHaveLength(1);
+    expect(normalizeSignals(null, "binding")).toBeNull();
+    expect(normalizeSignals({ x: 1 }, "binding")).toBeNull();
+  });
+});
+
+describe("x402 helpers", () => {
+  it("converts USD to atomic USDC", () => {
+    expect(usdToAtomic("0.01")).toBe("10000");
+    expect(usdToAtomic("0.02")).toBe("20000");
+    expect(usdToAtomic("$1.5")).toBe("1500000");
+    expect(usdToAtomic("1")).toBe("1000000");
+  });
+  it("uses placeholder payTo when unset/invalid", () => {
+    expect(buildRequirements({}, "0.01", "r", "d").payTo).toBe(PLACEHOLDER_PAY_TO);
+    expect(buildRequirements({ PAY_TO: "nope" }, "0.01", "r", "d").payTo).toBe(PLACEHOLDER_PAY_TO);
+    const a = "0x" + "1".repeat(40);
+    expect(isValidAddress(a)).toBe(true);
+    expect(buildRequirements({ PAY_TO: a, NETWORK: "eip155:84532" }, "0.01", "r", "d")).toMatchObject({ payTo: a, network: "eip155:84532" });
+  });
+});
+
+
