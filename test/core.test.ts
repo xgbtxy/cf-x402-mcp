@@ -3,6 +3,7 @@ import { sieveCiLog } from "../src/core/ciLogSieve";
 import { triageSnippet } from "../src/core/repoSecTriage";
 import { loadSignals, queryEdge, normalizeSignals, DEMO_SIGNALS } from "../src/core/marketEdge";
 import { assertSafePublicHttpsUrl, distillHtmlToMarkdown, distillTarget } from "../src/core/webDistill";
+import { routeLlmCost, OFFICIAL_MODELS, FREE_CREDITS_PROGRAMS } from "../src/core/llmCostRouter";
 import { usdToAtomic, buildRequirements, isValidAddress, PLACEHOLDER_PAY_TO } from "../src/x402";
 
 const LOG = [
@@ -114,6 +115,32 @@ describe("webDistill", () => {
     const r = await distillTarget({ url: "https://docs.example.com" }, f);
     expect(r.markdown).toContain("## Hi");
     expect(r.estimated_tokens).toBeGreaterThan(0);
+  });
+});
+
+describe("llmCostRouter", () => {
+  it("ranks official models, computes 80/20 hybrid savings, and matches 5 official free-credit programs", () => {
+    expect(OFFICIAL_MODELS).toHaveLength(12);
+    expect(FREE_CREDITS_PROGRAMS).toHaveLength(5);
+    const r = routeLlmCost({ input_tokens_m: 50, output_tokens_m: 10, cache_hit_pct: 40, compression_pct: 50, capability: "coding", limit: 5 });
+    expect(r.ranked_models).toHaveLength(5);
+    expect(r.ranked_models[0].optimized_cost_usd).toBeLessThanOrEqual(r.ranked_models[1].optimized_cost_usd);
+    expect(r.hybrid_80_20.savings_usd).toBeGreaterThan(0);
+    expect(r.hybrid_80_20.savings_pct).toBeGreaterThan(50);
+    expect(r.free_credits_matches).toHaveLength(5);
+    expect(r.market_benchmark).toBeUndefined();
+  });
+
+  it("clamps invalid inputs and includes anonymized benchmark only when requested (0 leaks)", () => {
+    const r = routeLlmCost({ input_tokens_m: -50, output_tokens_m: Number.NaN, cache_hit_pct: 999, include_market_benchmark: true, limit: 3 });
+    expect(r.workload.input_tokens_m).toBe(0.1);
+    expect(r.workload.output_tokens_m).toBe(10);
+    expect(r.workload.cache_hit_pct).toBe(95);
+    expect(r.market_benchmark?.anonymized).toBe(true);
+    expect(r.market_benchmark?.redline_usd_floor).toBe(55.0);
+    const raw = JSON.stringify(r);
+    expect(raw).not.toMatch(/t\.me\//i);
+    expect(raw).not.toMatch(/@[A-Za-z0-9_]{3,}/);
   });
 });
 

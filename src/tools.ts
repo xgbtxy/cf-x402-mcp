@@ -4,14 +4,22 @@ import { sieveCiLog } from "./core/ciLogSieve.js";
 import { triageSnippet } from "./core/repoSecTriage.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { distillTarget } from "./core/webDistill.js";
+import { routeLlmCost } from "./core/llmCostRouter.js";
 
-export const PRICES = { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01" } as const;
+export const PRICES = {
+  ci_log_sieve: "0.01",
+  repo_sec_triage: "0.02",
+  market_edge_feed: "0.01",
+  web_md_distill: "0.01",
+  llm_cost_router: "0.01",
+} as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
   ci_log_sieve: "Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
   repo_sec_triage: "Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
   market_edge_feed: "Quant edge signals (signals_public.json schema); demo data if unconfigured.",
   web_md_distill: "Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
+  llm_cost_router: "Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -49,6 +57,23 @@ export async function runPaidTool(
       max_chars: typeof args.max_chars === "number" ? args.max_chars : undefined,
     }, fetcher);
   }
+  if (tool === "llm_cost_router") {
+    if (isSample) {
+      return routeLlmCost({ input_tokens_m: 50, output_tokens_m: 10, cache_hit_pct: 40, compression_pct: 50, capability: "coding", limit: 3 });
+    }
+    return routeLlmCost({
+      input_tokens_m: typeof args.input_tokens_m === "number" ? args.input_tokens_m : undefined,
+      output_tokens_m: typeof args.output_tokens_m === "number" ? args.output_tokens_m : undefined,
+      cache_hit_pct: typeof args.cache_hit_pct === "number" ? args.cache_hit_pct : undefined,
+      compression_pct: typeof args.compression_pct === "number" ? args.compression_pct : undefined,
+      use_batch: typeof args.use_batch === "boolean" ? args.use_batch : undefined,
+      capability: typeof args.capability === "string" ? args.capability : undefined,
+      provider: typeof args.provider === "string" ? args.provider : undefined,
+      limit: typeof args.limit === "number" ? args.limit : undefined,
+      include_free_credits: typeof args.include_free_credits === "boolean" ? args.include_free_credits : undefined,
+      include_market_benchmark: typeof args.include_market_benchmark === "boolean" ? args.include_market_benchmark : undefined,
+    });
+  }
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
   const file = await loadSignals(isSample ? {} : env, fetcher);
@@ -79,6 +104,23 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
     description: "Paid $0.01. Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
     inputSchema: { url: z.string().url().optional(), html: z.string().max(500_000).optional(), max_chars: z.number().int().min(500).max(32_000).optional(), sample },
   }, async (args) => text(await runPaidTool("web_md_distill", args, env, fetcher)));
+
+  s.registerTool("llm_cost_router", {
+    description: "Paid $0.01. Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
+    inputSchema: {
+      input_tokens_m: z.number().min(0.1).max(100_000).optional(),
+      output_tokens_m: z.number().min(0).max(50_000).optional(),
+      cache_hit_pct: z.number().min(0).max(95).optional(),
+      compression_pct: z.number().min(0).max(90).optional(),
+      use_batch: z.boolean().optional(),
+      capability: z.string().max(32).optional(),
+      provider: z.string().max(32).optional(),
+      limit: z.number().int().min(1).max(12).optional(),
+      include_free_credits: z.boolean().optional(),
+      include_market_benchmark: z.boolean().optional(),
+      sample,
+    },
+  }, async (args) => text(await runPaidTool("llm_cost_router", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
     description: "Free. Lists paid tools, prices and a free sample call for each.",

@@ -11,6 +11,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/market-edge-feed": "market_edge_feed",
   "/api/poly-signals": "market_edge_feed",
   "/api/web-md-distill": "web_md_distill",
+  "/api/llm-cost-router": "llm_cost_router",
 };
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
@@ -141,6 +142,34 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       required: ["markdown", "estimated_tokens"],
     },
   },
+  llm_cost_router: {
+    req: {
+      type: "object",
+      properties: {
+        input_tokens_m: { type: "number", minimum: 0.1, maximum: 100000, description: "Monthly input volume in millions of tokens (default 50)" },
+        output_tokens_m: { type: "number", minimum: 0, maximum: 50000, description: "Monthly output volume in millions of tokens (default 10)" },
+        cache_hit_pct: { type: "number", minimum: 0, maximum: 95, description: "Prompt cache hit rate percentage (default 40)" },
+        compression_pct: { type: "number", minimum: 0, maximum: 90, description: "Context compression percentage before API call (default 50)" },
+        use_batch: { type: "boolean", description: "Apply official Batch API -50% discount where supported" },
+        capability: { type: "string", description: "Filter capability: all, coding, reasoning, general, tool_use, long_context" },
+        provider: { type: "string", description: "Optional provider filter: OpenAI, Anthropic, Google, DeepSeek, xAI, Groq, OpenRouter" },
+        limit: { type: "integer", minimum: 1, maximum: 12, description: "Max ranked models to return (default 5)" },
+        include_free_credits: { type: "boolean", description: "Include 5 official white-hat free-credits/off-peak programs (default true)" },
+        include_market_benchmark: { type: "boolean", description: "Include anonymized AI channel floor-price & anti-scam cutoff benchmark" },
+      },
+    },
+    res: {
+      type: "object",
+      properties: {
+        schema_version: { type: "string" },
+        snapshot_date: { type: "string" },
+        ranked_models: { type: "array", items: { type: "object" } },
+        hybrid_80_20: { type: "object" },
+        free_credits_matches: { type: "array", items: { type: "object" } },
+      },
+      required: ["ranked_models", "hybrid_80_20"],
+    },
+  },
 };
 
 export function openApiSpec(origin: string, env: Env) {
@@ -175,8 +204,8 @@ export function openApiSpec(origin: string, env: Env) {
     info: {
       title: "cf-x402-mcp",
       version: "0.2.0",
-      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed).",
-      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), or POST /api/web-md-distill ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router).",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), or POST /api/llm-cost-router ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
     },
     servers: [{ url: origin }],
