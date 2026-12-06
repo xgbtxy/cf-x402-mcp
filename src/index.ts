@@ -13,6 +13,7 @@ const PAID_REST_ROUTES: Record<PaidTool, string> = {
   web_md_distill: "/api/web-md-distill",
   llm_cost_router: "/api/llm-cost-router",
   x402_endpoint_audit: "/api/x402-endpoint-audit",
+  ai_floor_redline_audit: "/api/ai-floor-redline-audit",
 };
 
 const API_ROUTES: Record<string, PaidTool> = {
@@ -23,6 +24,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/web-md-distill": "web_md_distill",
   "/api/llm-cost-router": "llm_cost_router",
   "/api/x402-endpoint-audit": "x402_endpoint_audit",
+  "/api/ai-floor-redline-audit": "ai_floor_redline_audit",
 };
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
@@ -245,6 +247,33 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       required: ["url", "score", "grade", "checks", "issues", "recommendations"],
     },
   },
+  ai_floor_redline_audit: {
+    req: {
+      type: "object",
+      properties: {
+        sku: { type: "string", enum: ["ultra20x", "claude_api", "gemini_pro", "chatgpt_plus", "veo_flow", "cursor_codex", "all"], examples: ["ultra20x", "claude_api", "all"], description: "AI SKU category to audit (default all)" },
+        quoted_price_usd: { type: "number", minimum: 0, maximum: 1000000, examples: [49, 67.5, 1.2], description: "Seller quote in USD for the SKU's quote unit" },
+        warranty_days: { type: "integer", minimum: 0, maximum: 3650, examples: [30, 0], description: "Warranty length offered, in days (0 = none)" },
+      },
+      examples: [{ sku: "ultra20x", quoted_price_usd: 49, warranty_days: 30 }],
+    },
+    res: {
+      type: "object",
+      properties: {
+        schema_version: { type: "string" },
+        anonymized: { type: "boolean" },
+        baseline: { type: "object" },
+        request: { type: "object" },
+        input_warnings: { type: "array", items: { type: "string" } },
+        audits: { type: "array", items: { type: "object" } },
+        verdict: { type: "string", enum: ["SAFE_LEGAL_FLOOR", "FAIR_MARKET", "OVERPAYING", "REDLINE_HIGH_RISK", "EXPLOIT_ROLLBACK_RISK"] },
+        verdict_set: { type: "array", items: { type: "string" } },
+        compliance_checklist: { type: "array", items: { type: "string" } },
+        disclaimer: { type: "string" },
+      },
+      required: ["schema_version", "anonymized", "baseline", "audits", "compliance_checklist", "disclaimer"],
+    },
+  },
 };
 
 export function openApiSpec(origin: string, env: Env) {
@@ -279,8 +308,8 @@ export function openApiSpec(origin: string, env: Env) {
     info: {
       title: "cf-x402-mcp",
       version: SERVICE_VERSION,
-      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router, x402 endpoint compliance auditor).",
-      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), POST /api/llm-cost-router ($0.01), or POST /api/x402-endpoint-audit ($0.02) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router, x402 endpoint compliance auditor, AI floor-price redline audit).",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), POST /api/llm-cost-router ($0.01), POST /api/x402-endpoint-audit ($0.02), or POST /api/ai-floor-redline-audit ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
     },
     servers: [{ url: origin }],
