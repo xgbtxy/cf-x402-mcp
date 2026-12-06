@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xgbtxy/cf-x402-mcp",
-  "description": "x402 Base-USDC MCP tools: CI log sieve, security triage, market edge feed & web-to-Markdown.",
+  "description": "x402 Base-USDC MCP tools: CI log sieve, security triage, market feed, web-to-MD, LLM cost router.",
   "version": "0.2.1",
   "repository": { "url": "https://github.com/xgbtxy/cf-x402-mcp", "source": "github" },
   "remotes": [

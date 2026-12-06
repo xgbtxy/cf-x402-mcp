@@ -23,7 +23,7 @@ const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
 describe("MCP worker", () => {
   it("health lists prices", async () => {
     const r = await handle(new Request("https://w.test/health"), ENV);
-    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01" } });
+    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01" } });
   });
   it("404 and 405 paths", async () => {
     expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
@@ -33,18 +33,18 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 4 tools", async () => {
+  it("initialize and tools/list are free and expose 5 paid tools + sample_tools", async () => {
     const i = await handle(post(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })), ENV);
     expect(i.status).toBe(200);
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill"]);
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill"]);
   });
   it("sample_tools is free", async () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
     expect(r.status).toBe(200);
     const j: any = await r.json();
-    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(4);
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(5);
   });
   it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
     const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
@@ -58,7 +58,7 @@ describe("MCP worker", () => {
     expect(((await r2.json()) as any).accepts[0].amount).toBe("10000");
   });
   it("sample:true is free for each paid tool", async () => {
-    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill"]) {
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router"]) {
       const r = await handle(post(call(n, { sample: true })), ENV);
       expect(r.status, n).toBe(200);
       const j: any = await r.json();
@@ -119,7 +119,7 @@ describe("MCP worker", () => {
     expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const m: any = await r.json();
     expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
-    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"]]);
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"]]);
     for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
@@ -186,6 +186,19 @@ describe("MCP worker", () => {
     expect(distillUnpaid.status).toBe(402);
     const distillSample = await handle(new Request("https://w.test/api/web-md-distill?sample=true", { method: "POST" }), ENV);
     expect(distillSample.status).toBe(200);
+
+    const routerUnpaid = await handle(new Request("https://w.test/api/llm-cost-router", { method: "POST", body: "{}" }), ENV);
+    expect(routerUnpaid.status).toBe(402);
+    const routerSample = await handle(new Request("https://w.test/api/llm-cost-router?sample=true", { method: "POST" }), ENV);
+    expect(routerSample.status).toBe(200);
+    const routerPaid = await handle(new Request("https://w.test/api/llm-cost-router", {
+      method: "POST", headers: { "X-PAYMENT": payHeader, "content-type": "application/json" }, body: JSON.stringify({ input_tokens_m: 100, output_tokens_m: 20, include_market_benchmark: true }),
+    }), ENV, f);
+    expect(routerPaid.status).toBe(200);
+    const routerJson = (await routerPaid.json()) as { ranked_models: unknown[]; hybrid_80_20: { savings_usd: number }; market_benchmark?: { anonymized: boolean } };
+    expect(routerJson.ranked_models.length).toBeGreaterThan(0);
+    expect(routerJson.hybrid_80_20.savings_usd).toBeGreaterThan(0);
+    expect(routerJson.market_benchmark?.anonymized).toBe(true);
 
     const sigEnv: Env = { ...ENV, SIGNALS_JSON: JSON.stringify({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "M1", side: "YES", edge: 0.1 }, { market: "M2", side: "NO", edge: 0.5 }] }) };
     const prev = await handle(new Request("https://w.test/api/poly-signals/preview"), sigEnv);
