@@ -203,7 +203,7 @@ export function openApiSpec(origin: string, env: Env) {
     openapi: "3.1.0",
     info: {
       title: "cf-x402-mcp",
-      version: "0.2.0",
+      version: "0.3.0",
       description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router).",
       "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), or POST /api/llm-cost-router ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },

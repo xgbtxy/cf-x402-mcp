@@ -10,6 +10,7 @@ Stateless Streamable-HTTP MCP server (`POST /mcp`). Paid tool calls without paym
 - **Discovery Manifest**: `https://cf-x402-mcp.yan8925298.workers.dev/.well-known/x402`
 - **OpenAPI 3.1 Spec**: `https://cf-x402-mcp.yan8925298.workers.dev/openapi.json`
 - **x402scan Directory**: `https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec`
+- **Official MCP Registry**: `io.github.xgbtxy/cf-x402-mcp` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=cf-x402-mcp`)
 - **Free 1-Signal Preview**: `GET https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals/preview`
 
 ## Quick Try (`curl` & MCP Client)
@@ -35,6 +36,7 @@ MCP client config (`mcpServers`):
 | `repo_sec_triage` | 0.02 | Static triage of pasted code/diff/manifest → severity-ranked findings (secrets redacted) |
 | `market_edge_feed` | 0.01 | Edge signals in `signals_public.json` schema (`SIGNALS_JSON` / `SIGNALS_URL`, demo fallback) |
 | `web_md_distill` | 0.01 | Convert public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links (SSRF-guarded) |
+| `llm_cost_router` | 0.01 | Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 free-credit/off-peak programs |
 | `sample_tools` | free | Lists tools/prices and free preview calls |
 
 **Free at $0:** pass `"sample": true` to any paid tool (built-in input, no payment), or set `FREE_DRY_RUN=true` to disable the paywall entirely (testing).
