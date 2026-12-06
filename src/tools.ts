@@ -6,6 +6,7 @@ import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { distillTarget } from "./core/webDistill.js";
 import { routeLlmCost } from "./core/llmCostRouter.js";
 import { auditX402Endpoint, auditX402Sample } from "./core/x402Audit.js";
+import { auditAiFloorRedline, SKU_IDS } from "./core/aiFloorRedlineAudit.js";
 
 export const SERVICE_VERSION = "0.4.0";
 
@@ -16,6 +17,7 @@ export const PRICES = {
   web_md_distill: "0.01",
   llm_cost_router: "0.01",
   x402_endpoint_audit: "0.02",
+  ai_floor_redline_audit: "0.01",
 } as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
@@ -25,6 +27,7 @@ export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
   web_md_distill: "Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
   llm_cost_router: "Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
   x402_endpoint_audit: "Audit a public HTTPS x402 server (/.well-known/x402, /openapi.json, /llms.txt, HTTP 402 + CORS) with 0-100 score and fixes.",
+  ai_floor_redline_audit: "Anonymized AI floor-price redline audit: 6 SKU categories, risk verdict, vs-official/median gap, 6-point compliance checklist.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -89,6 +92,14 @@ export async function runPaidTool(
       fetcher,
     );
   }
+  if (tool === "ai_floor_redline_audit") {
+    if (isSample) return auditAiFloorRedline({ sku: "ultra20x", quoted_price_usd: 49, warranty_days: 30 });
+    return auditAiFloorRedline({
+      sku: typeof args.sku === "string" ? args.sku : undefined,
+      quoted_price_usd: typeof args.quoted_price_usd === "number" ? args.quoted_price_usd : undefined,
+      warranty_days: typeof args.warranty_days === "number" ? args.warranty_days : undefined,
+    });
+  }
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
   const file = await loadSignals(isSample ? {} : env, fetcher);
@@ -145,6 +156,16 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
       sample,
     },
   }, async (args) => text(await runPaidTool("x402_endpoint_audit", args, env, fetcher)));
+
+  s.registerTool("ai_floor_redline_audit", {
+    description: "Paid $0.01. Anonymized AI floor-price redline audit: 6 SKU categories, risk verdict, vs-official/median gap, 6-point compliance checklist.",
+    inputSchema: {
+      sku: z.enum([...SKU_IDS, "all"]).optional().describe("AI SKU category to audit (default all)").meta({ examples: ["ultra20x", "claude_api", "all"] }),
+      quoted_price_usd: z.number().min(0).max(1_000_000).optional().describe("Seller quote in USD for the SKU's quote unit").meta({ examples: [49, 67.5, 1.2] }),
+      warranty_days: z.number().int().min(0).max(3650).optional().describe("Warranty length offered, in days (0 = none)").meta({ examples: [30, 0] }),
+      sample,
+    },
+  }, async (args) => text(await runPaidTool("ai_floor_redline_audit", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
     description: "Free. Lists paid tools, prices and a free sample call for each.",

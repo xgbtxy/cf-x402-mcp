@@ -6,7 +6,7 @@
 [![Version](https://img.shields.io/badge/version-0.4.0-informational)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-Stateless Streamable-HTTP MCP server (`POST /mcp`) and REST API (`POST /api/*`) with 6 paid developer tools and an interactive browser Playground (`GET /` via `Accept: text/html`). Paid tool calls without payment get an HTTP `402` with a `PAYMENT-REQUIRED` header (x402 v2, scheme `exact`, USDC on Base `eip155:8453`). Payments are verified and settled through a configurable x402 facilitator.
+Stateless Streamable-HTTP MCP server (`POST /mcp`) and REST API (`POST /api/*`) with 7 paid developer tools and an interactive browser Playground (`GET /` via `Accept: text/html`). Paid tool calls without payment get an HTTP `402` with a `PAYMENT-REQUIRED` header (x402 v2, scheme `exact`, USDC on Base `eip155:8453`). Payments are verified and settled through a configurable x402 facilitator.
 
 - **Interactive Playground (Browser)**: `https://cf-x402-mcp.yan8925298.workers.dev/` (returns JSON for API clients / `GET /health`)
 - **Live MCP Endpoint**: `https://cf-x402-mcp.yan8925298.workers.dev/mcp`
@@ -22,6 +22,7 @@ Stateless Streamable-HTTP MCP server (`POST /mcp`) and REST API (`POST /api/*`) 
 # Free sample calls ($0)
 curl -X POST "https://cf-x402-mcp.yan8925298.workers.dev/api/ci-log-sieve?sample=true"
 curl -X POST "https://cf-x402-mcp.yan8925298.workers.dev/api/x402-endpoint-audit?sample=true"
+curl -X POST "https://cf-x402-mcp.yan8925298.workers.dev/api/ai-floor-redline-audit?sample=true"
 
 # Free 1-signal preview from quant edge feed ($0)
 curl "https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals/preview"
@@ -33,7 +34,7 @@ MCP client config (`mcpServers`):
 
 > Note: `agents@0.35` ships only the x402 *client* (`agents/x402`); there is no server-side `withX402`/`paidTool`, so this project implements a small paywall in `src/x402.ts` (no extra deps) in front of the `@modelcontextprotocol/sdk` `WebStandardStreamableHTTPServerTransport`.
 
-## Tools & pricing (v0.4.0 — 6 paid tools + 1 free discovery tool)
+## Tools & pricing (v0.4.0 — 7 paid tools + 1 free discovery tool)
 
 | Tool | REST Route | Price (USDC) | Purpose |
 |---|---|---|---|
@@ -43,13 +44,14 @@ MCP client config (`mcpServers`):
 | `web_md_distill` | `POST /api/web-md-distill` | 0.01 | Convert public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links (SSRF-guarded) |
 | `llm_cost_router` | `POST /api/llm-cost-router` | 0.01 | Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 free-credit/off-peak programs |
 | `x402_endpoint_audit` | `POST /api/x402-endpoint-audit` | 0.02 | SSRF-guarded compliance audit of any public HTTPS x402 server (`/.well-known/x402`, `/openapi.json`, `/llms.txt`, HTTP `402` + `PAYMENT-REQUIRED` + CORS) → `0–100` score, grade `A–F`, issues & fixes |
+| `ai_floor_redline_audit` | `POST /api/ai-floor-redline-audit` | 0.01 | Anonymized AI floor-price redline audit across 6 SKU categories: risk verdict, vs-official/median gap, 6-point compliance checklist (0 account trading) |
 | `sample_tools` | MCP only | free | Lists tools/prices and free preview calls |
 
 **Free at $0:** pass `"sample": true` to any paid tool (built-in offline input, no payment), append `?sample=true` on any `POST /api/*` route, or set `FREE_DRY_RUN=true` to disable the paywall entirely (testing).
 
 ## Interactive Playground (`GET /`)
 
-Opening `GET /` in a browser (`Accept: text/html`) serves a zero-CDN dark-theme **Interactive x402 MCP & REST Playground** with 1-click `?sample=true` test buttons for all 6 tools, live HTTP `402` challenge inspection, live edge signal preview, and 1-click copy snippets for Claude Desktop, Cursor, and `curl`. API clients requesting `GET /` without `text/html` (or preferring `application/json`) and all `GET /health` calls continue to receive the exact compact JSON status object.
+Opening `GET /` in a browser (`Accept: text/html`) serves a zero-CDN dark-theme **Interactive x402 MCP & REST Playground** with 1-click `?sample=true` test buttons for all 7 tools, live HTTP `402` challenge inspection, live edge signal preview, and 1-click copy snippets for Claude Desktop, Cursor, and `curl`. API clients requesting `GET /` without `text/html` (or preferring `application/json`) and all `GET /health` calls continue to receive the exact compact JSON status object.
 
 ## Setup
 
