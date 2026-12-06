@@ -29,14 +29,34 @@ export function normalizeSignals(data: unknown, source: SignalsFile["source"]): 
   const d = data as Record<string, unknown>;
   const arr = Array.isArray(d) ? d : d.signals;
   if (!Array.isArray(arr)) return null;
-  const signals = arr.filter(
-    (s): s is Signal => !!s && typeof s === "object" && typeof (s as Signal).market === "string" && typeof (s as Signal).edge === "number",
-  );
+  const stats =
+    d.stats && typeof d.stats === "object" && !Array.isArray(d.stats)
+      ? (d.stats as Record<string, unknown>)
+      : undefined;
+  const defaultStrategy =
+    typeof stats?.default_strategy === "string" && stats.default_strategy
+      ? stats.default_strategy
+      : undefined;
+  const signals = arr
+    .filter(
+      (s): s is Signal =>
+        !!s &&
+        typeof s === "object" &&
+        !Array.isArray(s) &&
+        typeof (s as Signal).market === "string" &&
+        typeof (s as Signal).edge === "number" &&
+        Number.isFinite((s as Signal).edge),
+    )
+    .map((s) =>
+      defaultStrategy && (typeof s.strategy !== "string" || !s.strategy)
+        ? { ...s, strategy: defaultStrategy }
+        : s,
+    );
   const latestTs = signals.map((s) => (typeof s.ts === "string" ? s.ts : "")).filter(Boolean).sort().pop();
   return {
     generated_at: typeof d.generated_at === "string" ? d.generated_at : (latestTs || new Date(0).toISOString()),
     ...(typeof d.disclaimer === "string" ? { disclaimer: d.disclaimer } : {}),
-    ...(d.stats && typeof d.stats === "object" && !Array.isArray(d.stats) ? { stats: d.stats as Record<string, unknown> } : {}),
+    ...(stats ? { stats } : {}),
     signals,
     source,
   };

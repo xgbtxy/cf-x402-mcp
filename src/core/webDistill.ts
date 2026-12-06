@@ -1,4 +1,7 @@
 // Zero-dep, SSRF-guarded HTML/URL to LLM-ready Markdown distiller for Cloudflare Workers.
+import { assertSafeAuditUrl } from "./x402Audit.js";
+
+const MAX_REDIRECTS = 3;
 
 export interface DistillResult {
   url: string | null;
@@ -10,18 +13,8 @@ export interface DistillResult {
   links: Array<{ text: string; href: string }>;
 }
 
-const PRIVATE_HOST = /^(localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?|\[?fe80:|\[?f[cd])/i;
-
 export function assertSafePublicHttpsUrl(raw: string): URL {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new Error("invalid url");
-  }
-  if (u.protocol !== "https:") throw new Error("only https:// urls are allowed");
-  if (!u.hostname || PRIVATE_HOST.test(u.hostname)) throw new Error("private or local host blocked");
-  return u;
+  return assertSafeAuditUrl(raw);
 }
 
 function decodeEntities(s: string): string {
@@ -101,11 +94,18 @@ export async function distillTarget(
     return distillHtmlToMarkdown(opts.html, opts.url ?? null, maxChars);
   }
   if (!opts.url) throw new Error("either url or html is required");
-  const safeUrl = assertSafePublicHttpsUrl(opts.url);
-  const res = await fetcher(safeUrl.toString(), {
-    headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.9", "user-agent": "cf-x402-mcp/0.4" },
-  });
+  let currentUrl = assertSafePublicHttpsUrl(opts.url);
+  const headers = { accept: "text/html,application/xhtml+xml,text/plain;q=0.9", "user-agent": "cf-x402-mcp/0.4" };
+  let res = await fetcher(currentUrl.toString(), { headers, redirect: "manual" });
+  for (let hops = 0; res.status >= 300 && res.status < 400; hops++) {
+    const loc = res.headers.get("location");
+    if (!loc) throw new Error(`fetch failed: HTTP ${res.status}`);
+    if (hops >= MAX_REDIRECTS) throw new Error("too many redirects");
+    const nextUrl = new URL(loc, currentUrl).toString();
+    currentUrl = assertSafePublicHttpsUrl(nextUrl);
+    res = await fetcher(currentUrl.toString(), { headers, redirect: "manual" });
+  }
   if (!res.ok) throw new Error(`fetch failed: HTTP ${res.status}`);
   const html = (await res.text()).slice(0, 500_000);
-  return distillHtmlToMarkdown(html, safeUrl.toString(), maxChars);
+  return distillHtmlToMarkdown(html, currentUrl.toString(), maxChars);
 }

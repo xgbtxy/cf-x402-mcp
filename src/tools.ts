@@ -7,7 +7,7 @@ import { distillTarget } from "./core/webDistill.js";
 import { routeLlmCost } from "./core/llmCostRouter.js";
 import { auditX402Endpoint, auditX402Sample } from "./core/x402Audit.js";
 
-export const SERVICE_VERSION = "0.4.0";
+export const SERVICE_VERSION = "0.4.1";
 
 export const PRICES = {
   ci_log_sieve: "0.01",
@@ -19,12 +19,18 @@ export const PRICES = {
 } as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
-  ci_log_sieve: "Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
-  repo_sec_triage: "Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
-  market_edge_feed: "Quant edge signals (signals_public.json schema); demo data if unconfigured.",
-  web_md_distill: "Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
-  llm_cost_router: "Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
-  x402_endpoint_audit: "Audit a public HTTPS x402 server (/.well-known/x402, /openapi.json, /llms.txt, HTTP 402 + CORS) with 0-100 score and fixes.",
+  ci_log_sieve:
+    "Compress raw CI, GitHub Actions, or build logs into root_cause, failing_steps, failing_tests, deduped stack_traces, and remediation hints, capping unique errors via max_errors or falling back to a sample log when log is omitted. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
+  repo_sec_triage:
+    "Scan pasted source code, diffs, or manifests statically without execution, redacting secret literals and returning total_findings, by_severity, severity-ranked findings with fix hints, and a block, review, or pass verdict, or falling back to sample code when code is omitted. Costs $0.02 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
+  market_edge_feed:
+    "Query quantitative prediction-market edge signals filtered by min_edge, side, city substring, date, and limit, returning generated_at, source, stats, and edge-sorted signals with automatic demo fallback when unconfigured. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free demo preview.",
+  web_md_distill:
+    "Convert raw html or a public HTTPS url into clean title, markdown, estimated_tokens, headings, and links truncated to max_chars, prioritizing html over url and blocking non-HTTPS, private-host, or unsafe-redirect targets with an error. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
+  llm_cost_router:
+    "Rank 12 official LLM APIs by monthly token workload with cache, compression, batch, capability, and provider filters while clamping out-of-range numeric inputs, returning ranked_models, hybrid_80_20 savings, free_credits_matches, and optional market_benchmark. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
+  x402_endpoint_audit:
+    "Audit a public HTTPS x402 server across well-known discovery, OpenAPI spec, llms.txt, and same-origin paid_path HTTP 402 plus CORS headers while rejecting non-HTTPS, private-host, or cross-origin targets, returning score, grade, x402_version, checks, issues, and recommendations. Costs $0.02 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -96,59 +102,107 @@ export async function runPaidTool(
   return queryEdge(file, minEdge, limit, { side: str(args.side), city: str(args.city), date: str(args.date) });
 }
 
+const PAID_TOOL_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const LOCAL_DISCOVERY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
 export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpServer {
   const s = new McpServer({ name: "cf-x402-mcp", version: SERVICE_VERSION });
   const sample = z.boolean().optional().describe("true = free sample output on built-in input (no payment)");
 
   s.registerTool("ci_log_sieve", {
-    description: "Paid $0.01. Compress CI/build logs into root cause, failing steps/tests, deduped stack traces and fixes.",
-    inputSchema: { log: z.string().max(2_000_000).optional(), max_errors: z.number().int().min(1).max(50).optional(), sample },
+    title: "CI Log Sieve",
+    description: TOOL_DESCRIPTIONS.ci_log_sieve,
+    inputSchema: {
+      log: z.string().min(1).max(2_000_000).optional().describe("Raw CI, GitHub Actions, or build log text to compress"),
+      max_errors: z.number().int().min(1).max(50).optional().describe("Max distinct error signatures to return (1-50)"),
+      sample,
+    },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("ci_log_sieve", args, env, fetcher)));
 
   s.registerTool("repo_sec_triage", {
-    description: "Paid $0.02. Static security triage of pasted code/diff/manifest; severity-ranked findings with fix hints.",
-    inputSchema: { code: z.string().max(1_000_000).optional(), sample },
+    title: "Repo Security Triage",
+    description: TOOL_DESCRIPTIONS.repo_sec_triage,
+    inputSchema: {
+      code: z.string().min(1).max(1_000_000).optional().describe("Source code, diff, or manifest snippet to triage statically"),
+      sample,
+    },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("repo_sec_triage", args, env, fetcher)));
 
   s.registerTool("market_edge_feed", {
-    description: "Paid $0.01. Quant edge signals (signals_public.json schema); demo data if unconfigured.",
-    inputSchema: { min_edge: z.number().min(0).max(1).optional(), limit: z.number().int().min(1).max(100).optional(), side: z.string().max(10).optional(), city: z.string().max(100).optional(), date: z.string().max(32).optional(), sample },
+    title: "Market Edge Feed",
+    description: TOOL_DESCRIPTIONS.market_edge_feed,
+    inputSchema: {
+      min_edge: z.number().min(0).max(1).optional().describe("Minimum estimated edge threshold (0..1)"),
+      limit: z.number().int().min(1).max(100).optional().describe("Max signals to return (1-100)"),
+      side: z.string().max(10).optional().describe("Optional side filter such as YES or NO (case-insensitive)"),
+      city: z.string().min(1).max(100).optional().describe("Optional case-insensitive substring match on market name"),
+      date: z.string().max(32).optional().describe("Optional exact date filter (YYYY-MM-DD)"),
+      sample,
+    },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("market_edge_feed", args, env, fetcher)));
 
   s.registerTool("web_md_distill", {
-    description: "Paid $0.01. Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
-    inputSchema: { url: z.string().url().optional(), html: z.string().max(500_000).optional(), max_chars: z.number().int().min(500).max(32_000).optional(), sample },
+    title: "Web to Markdown Distiller",
+    description: TOOL_DESCRIPTIONS.web_md_distill,
+    inputSchema: {
+      url: z.string().url().max(2048).optional().describe("Public HTTPS URL to fetch and distill (SSRF-guarded)"),
+      html: z.string().max(500_000).optional().describe("Raw HTML string to distill as an offline alternative to url"),
+      max_chars: z.number().int().min(500).max(32_000).optional().describe("Max Markdown characters to return (500-32000)"),
+      sample,
+    },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("web_md_distill", args, env, fetcher)));
 
   s.registerTool("llm_cost_router", {
-    description: "Paid $0.01. Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
+    title: "LLM API Cost Router",
+    description: TOOL_DESCRIPTIONS.llm_cost_router,
     inputSchema: {
-      input_tokens_m: z.number().min(0.1).max(100_000).optional(),
-      output_tokens_m: z.number().min(0).max(50_000).optional(),
-      cache_hit_pct: z.number().min(0).max(95).optional(),
-      compression_pct: z.number().min(0).max(90).optional(),
-      use_batch: z.boolean().optional(),
-      capability: z.string().max(32).optional(),
-      provider: z.string().max(32).optional(),
-      limit: z.number().int().min(1).max(12).optional(),
-      include_free_credits: z.boolean().optional(),
-      include_market_benchmark: z.boolean().optional(),
+      input_tokens_m: z.number().min(0.1).max(100_000).optional().describe("Monthly input volume in millions of tokens (default 50)"),
+      output_tokens_m: z.number().min(0).max(50_000).optional().describe("Monthly output volume in millions of tokens (default 10)"),
+      cache_hit_pct: z.number().min(0).max(95).optional().describe("Prompt cache hit rate percentage (0-95, default 40)"),
+      compression_pct: z.number().min(0).max(90).optional().describe("Context compression percentage before API call (0-90, default 50)"),
+      use_batch: z.boolean().optional().describe("Apply official Batch API -50% discount where supported"),
+      capability: z.enum(["all", "coding", "reasoning", "general", "tool_use", "long_context"]).optional().describe("Capability filter: all, coding, reasoning, general, tool_use, or long_context"),
+      provider: z.string().max(32).optional().describe("Optional provider filter (OpenAI, Anthropic, Google, DeepSeek, xAI, Groq, OpenRouter)"),
+      limit: z.number().int().min(1).max(12).optional().describe("Max ranked models to return (1-12, default 5)"),
+      include_free_credits: z.boolean().optional().describe("Include 5 official white-hat free-credits/off-peak programs (default true)"),
+      include_market_benchmark: z.boolean().optional().describe("Include anonymized AI channel floor-price and anti-scam cutoff benchmark"),
       sample,
     },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("llm_cost_router", args, env, fetcher)));
 
   s.registerTool("x402_endpoint_audit", {
-    description: "Paid $0.02. Audit a public HTTPS x402 server (/.well-known/x402, /openapi.json, /llms.txt, HTTP 402 + CORS) with 0-100 score and fixes.",
+    title: "x402 Endpoint Compliance Auditor",
+    description: TOOL_DESCRIPTIONS.x402_endpoint_audit,
     inputSchema: {
-      url: z.string().url().optional().describe("Public HTTPS origin or endpoint URL to audit"),
-      paid_path: z.string().max(256).optional().describe("Optional paid route path to probe for HTTP 402 + CORS"),
+      url: z.string().url().max(2048).optional().describe("Public HTTPS origin or endpoint URL to audit"),
+      paid_path: z.string().min(1).max(256).optional().describe("Optional paid route path to probe for HTTP 402 + CORS"),
       sample,
     },
+    annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("x402_endpoint_audit", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
-    description: "Free. Lists paid tools, prices and a free sample call for each.",
+    title: "List Paid Tools & Free Samples",
+    description:
+      "List all 6 paid tools with their Base USDC prices, free sample=true preview payloads, and x402 payment header instructions without making external network calls. Always free with no payment required and zero side effects.",
     inputSchema: {},
+    annotations: LOCAL_DISCOVERY_ANNOTATIONS,
   }, async () => text({
     tools: Object.entries(PRICES).map(([name, usd]) => ({ name, price_usdc: usd, free_preview: { name, arguments: { sample: true } } })),
     payment: "x402, USDC on Base; unpaid calls receive HTTP 402 with PAYMENT-REQUIRED header",

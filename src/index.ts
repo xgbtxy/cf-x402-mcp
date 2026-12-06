@@ -6,6 +6,15 @@ import { prefersHtml, renderPlaygroundHtml } from "./playground.js";
 
 const reqPathPreview = (p: string) => p === "/api/poly-signals/preview";
 
+const PAID_REST_ROUTES: Record<PaidTool, string> = {
+  ci_log_sieve: "/api/ci-log-sieve",
+  repo_sec_triage: "/api/repo-sec-triage",
+  market_edge_feed: "/api/market-edge-feed",
+  web_md_distill: "/api/web-md-distill",
+  llm_cost_router: "/api/llm-cost-router",
+  x402_endpoint_audit: "/api/x402-endpoint-audit",
+};
+
 const API_ROUTES: Record<string, PaidTool> = {
   "/api/ci-log-sieve": "ci_log_sieve",
   "/api/repo-sec-triage": "repo_sec_triage",
@@ -18,13 +27,25 @@ const API_ROUTES: Record<string, PaidTool> = {
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
 
-interface RpcCall { method?: string; params?: { name?: string; arguments?: { sample?: unknown } } }
+interface RpcCall { id?: unknown; method?: string; params?: { name?: string; arguments?: { sample?: unknown } } }
+
+const hasRpcRequestId = (id: unknown): boolean =>
+  typeof id === "string" || (typeof id === "number" && Number.isInteger(id));
 
 /** Returns the paid tool name a request would invoke, or null if free. */
 function paidToolOf(body: unknown): keyof typeof PRICES | null {
   const calls: RpcCall[] = Array.isArray(body) ? body : [body as RpcCall];
   for (const c of calls) {
-    if (c?.method === "tools/call" && isPaidTool(c.params?.name) && c.params?.arguments?.sample !== true) return c.params!.name as keyof typeof PRICES;
+    if (
+      c &&
+      typeof c === "object" &&
+      hasRpcRequestId(c.id) &&
+      c.method === "tools/call" &&
+      isPaidTool(c.params?.name) &&
+      c.params?.arguments?.sample !== true
+    ) {
+      return c.params!.name as keyof typeof PRICES;
+    }
   }
   return null;
 }
@@ -42,7 +63,13 @@ function withCors(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
-export function discoveryManifest(env: Env) {
+export function discoveryManifest(env: Env, origin?: string) {
+  const base = origin ? origin.replace(/\/$/, "") : "";
+  const full = (p: string) => (base ? `${base}${p}` : p);
+  const paidEntries = Object.entries(PAID_REST_ROUTES) as Array<[PaidTool, string]>;
+  const resources = paidEntries.map(([, path]) => full(path));
+  const paidEndpoints = Object.fromEntries(paidEntries.map(([name, path]) => [name, full(path)])) as Record<PaidTool, string>;
+
   return {
     x402Version: 2,
     service: "cf-x402-mcp",
@@ -52,11 +79,24 @@ export function discoveryManifest(env: Env) {
     mcpEndpoint: "/mcp",
     facilitator: (env.FACILITATOR_URL || "https://x402.org/facilitator").replace(/\/$/, ""),
     freeDryRun: isFreeDryRun(env),
+    resources,
+    endpoints: {
+      free: {
+        mcp: full("/mcp"),
+        manifest: full("/.well-known/x402"),
+        openapi: full("/openapi.json"),
+        llms: full("/llms.txt"),
+        health: full("/health"),
+        preview: full("/api/poly-signals/preview"),
+      },
+      paid: paidEndpoints,
+    },
     tools: (Object.keys(PRICES) as PaidTool[]).map((name) => ({
       name,
       description: TOOL_DESCRIPTIONS[name],
       priceUsd: PRICES[name],
       priceAtomic: usdToAtomic(PRICES[name]),
+      endpoint: full(PAID_REST_ROUTES[name]),
       sampleArguments: { sample: true },
     })),
   };
@@ -77,7 +117,7 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       properties: {
         total_lines: { type: "integer" },
         kept_lines: { type: "integer" },
-        root_cause: { type: "string" },
+        root_cause: { type: ["string", "null"] },
         errors: { type: "array", items: { type: "object" } },
         remediation: { type: "array", items: { type: "string" } },
       },
@@ -95,11 +135,21 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
     res: {
       type: "object",
       properties: {
-        finding_count: { type: "integer" },
-        highest_severity: { type: "string" },
+        total_findings: { type: "integer", minimum: 0 },
+        by_severity: {
+          type: "object",
+          properties: {
+            critical: { type: "integer", minimum: 0 },
+            high: { type: "integer", minimum: 0 },
+            medium: { type: "integer", minimum: 0 },
+            low: { type: "integer", minimum: 0 },
+          },
+          required: ["critical", "high", "medium", "low"],
+        },
         findings: { type: "array", items: { type: "object" } },
+        verdict: { type: "string", enum: ["block", "review", "pass"] },
       },
-      required: ["finding_count", "findings"],
+      required: ["total_findings", "by_severity", "findings", "verdict"],
     },
   },
   market_edge_feed: {
@@ -109,7 +159,7 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
         min_edge: { type: "number", minimum: 0, maximum: 1, description: "Minimum estimated edge threshold (0..1)" },
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Max signals to return" },
         side: { type: "string", description: "Optional side filter, e.g. YES or NO (case-insensitive)" },
-        city: { type: "string", description: "Optional case-insensitive substring match on market name" },
+        city: { type: "string", minLength: 1, description: "Optional case-insensitive substring match on market name" },
         date: { type: "string", description: "Optional exact match on signal date (e.g. 2026-12-06)" },
       },
     },
@@ -127,7 +177,7 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
     req: {
       type: "object",
       properties: {
-        url: { type: "string", format: "uri", description: "Public HTTPS URL to fetch and distill" },
+        url: { type: "string", format: "uri", maxLength: 2048, description: "Public HTTPS URL to fetch and distill" },
         html: { type: "string", description: "Raw HTML string to distill (alternative to url)" },
         max_chars: { type: "integer", minimum: 500, maximum: 32000, description: "Max Markdown characters to return" },
       },
@@ -153,7 +203,7 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
         cache_hit_pct: { type: "number", minimum: 0, maximum: 95, description: "Prompt cache hit rate percentage (default 40)" },
         compression_pct: { type: "number", minimum: 0, maximum: 90, description: "Context compression percentage before API call (default 50)" },
         use_batch: { type: "boolean", description: "Apply official Batch API -50% discount where supported" },
-        capability: { type: "string", description: "Filter capability: all, coding, reasoning, general, tool_use, long_context" },
+        capability: { type: "string", enum: ["all", "coding", "reasoning", "general", "tool_use", "long_context"], description: "Filter capability: all, coding, reasoning, general, tool_use, long_context" },
         provider: { type: "string", description: "Optional provider filter: OpenAI, Anthropic, Google, DeepSeek, xAI, Groq, OpenRouter" },
         limit: { type: "integer", minimum: 1, maximum: 12, description: "Max ranked models to return (default 5)" },
         include_free_credits: { type: "boolean", description: "Include 5 official white-hat free-credits/off-peak programs (default true)" },
@@ -176,8 +226,8 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
     req: {
       type: "object",
       properties: {
-        url: { type: "string", format: "uri", description: "Public HTTPS origin or endpoint URL of the x402 server to audit" },
-        paid_path: { type: "string", description: "Optional paid route path (e.g. /api/ci-log-sieve) to probe for HTTP 402 challenge and CORS headers" },
+        url: { type: "string", format: "uri", maxLength: 2048, description: "Public HTTPS origin or endpoint URL of the x402 server to audit" },
+        paid_path: { type: "string", minLength: 1, maxLength: 256, description: "Optional paid route path (e.g. /api/ci-log-sieve) to probe for HTTP 402 challenge and CORS headers" },
       },
       required: ["url"],
     },
@@ -187,7 +237,7 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
         url: { type: "string" },
         score: { type: "integer", minimum: 0, maximum: 100 },
         grade: { type: "string", enum: ["A", "B", "C", "D", "F"] },
-        x402_version: { type: "integer", description: "Detected x402 protocol version when present" },
+        x402_version: { type: ["integer", "null"], description: "Detected x402 protocol version when present" },
         checks: { type: "array", items: { type: "object" } },
         issues: { type: "array", items: { type: "object" } },
         recommendations: { type: "array", items: { type: "string" } },
@@ -203,7 +253,7 @@ export function openApiSpec(origin: string, env: Env) {
     const amount = Number(PRICES[tool]).toFixed(6);
     paths[path] = {
       post: {
-        operationId: tool,
+        operationId: path === "/api/poly-signals" ? "poly_signals" : tool,
         summary: TOOL_DESCRIPTIONS[tool],
         tags: ["Developer Tools", "MCP"],
         "x-payment-info": {
@@ -249,6 +299,29 @@ async function gatePayment(request: Request, env: Env, tool: PaidTool, fetcher: 
   return { settle: v.settle };
 }
 
+async function mcpResponseSucceeded(res: Response): Promise<boolean> {
+  if (res.status !== 200) return false;
+  const ct = res.headers.get("content-type") || "";
+  if (!ct.includes("application/json")) return false;
+  try {
+    const body = (await res.clone().json()) as unknown;
+    const items = Array.isArray(body) ? body : [body];
+    return (
+      items.length > 0 &&
+      items.every(
+        (item) =>
+          !!item &&
+          typeof item === "object" &&
+          "result" in item &&
+          !("error" in item && (item as { error?: unknown }).error) &&
+          !((item as { result?: { isError?: boolean } }).result?.isError === true),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function attachSettlement(res: Response, settle: (() => Promise<Record<string, unknown> | null>) | null): Promise<Response> {
   if (!settle) return res;
   const r = await settle();
@@ -271,7 +344,7 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
       { status: 200, headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } },
     );
   }
-  if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env));
+  if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env, url.origin));
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/llms.txt") {
     const lines = [
@@ -354,6 +427,16 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   if (tool) {
     const gate = await gatePayment(request, env, tool, fetcher);
     if ("blocked" in gate) return gate.blocked;
+    if (Array.isArray(parsed) && parsed.length > 1) {
+      return Response.json(
+        {
+          jsonrpc: "2.0",
+          error: { code: -32600, message: "Paid tools/call cannot be batched; send one request per payment" },
+          id: null,
+        },
+        { status: 400 },
+      );
+    }
     settle = gate.settle;
   }
 
@@ -361,7 +444,8 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   const res = await transport.handleRequest(request);
-  return attachSettlement(res, settle);
+  const shouldSettle = settle && (await mcpResponseSucceeded(res)) ? settle : null;
+  return attachSettlement(res, shouldSettle);
 }
 
 export default { fetch: (req: Request, env: Env) => handle(req, env) };

@@ -86,11 +86,26 @@ describe("marketEdge", () => {
     expect(normalizeSignals(null, "binding")).toBeNull();
     expect(normalizeSignals({ x: 1 }, "binding")).toBeNull();
   });
-  it("preserves stats, disclaimer, and derives generated_at from signal ts", () => {
-    const f = normalizeSignals({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "Paris 4C", side: "YES", edge: 0.12, ts: "2026-12-05T15:32:33" }] }, "binding")!;
+  it("preserves stats, disclaimer, derives generated_at, backfills default_strategy, and rejects non-finite edges", () => {
+    const f = normalizeSignals(
+      {
+        disclaimer: "sim",
+        stats: { open_trades: 25, default_strategy: "track1_nwp" },
+        signals: [
+          { market: "Paris 4C", side: "YES", edge: 0.12, ts: "2026-12-05T15:32:33" },
+          { market: "Tokyo 8C", side: "NO", edge: 0.2, strategy: "track3_metar" },
+          { market: "BadNaN", side: "YES", edge: Number.NaN },
+          { market: "BadInf", side: "YES", edge: Number.POSITIVE_INFINITY },
+        ],
+      },
+      "binding",
+    )!;
     expect(f.disclaimer).toBe("sim");
-    expect(f.stats).toEqual({ open_trades: 25 });
+    expect(f.stats).toEqual({ open_trades: 25, default_strategy: "track1_nwp" });
     expect(f.generated_at).toBe("2026-12-05T15:32:33");
+    expect(f.signals).toHaveLength(2);
+    expect(f.signals[0].strategy).toBe("track1_nwp");
+    expect(f.signals[1].strategy).toBe("track3_metar");
   });
 });
 
@@ -104,18 +119,45 @@ describe("webDistill", () => {
     expect(r.markdown).not.toContain("Skip");
     expect(r.headings).toEqual([{ level: 1, text: "Intro" }]);
   });
-  it("blocks private, loopback, and non-https URLs (SSRF guard)", () => {
+  it("blocks private, loopback, IPv4-mapped IPv6, credentials, and non-https URLs (SSRF guard)", () => {
     expect(() => assertSafePublicHttpsUrl("http://example.com")).toThrow(/https/);
+    expect(() => assertSafePublicHttpsUrl("https://user:pass@example.com")).toThrow(/credentials/i);
     expect(() => assertSafePublicHttpsUrl("https://127.0.0.1/x")).toThrow(/private/);
     expect(() => assertSafePublicHttpsUrl("https://169.254.169.254/latest")).toThrow(/private/);
     expect(() => assertSafePublicHttpsUrl("https://localhost:8787")).toThrow(/private/);
+    expect(() => assertSafePublicHttpsUrl("https://[::ffff:127.0.0.1]/x")).toThrow(/private/);
+    expect(() => assertSafePublicHttpsUrl("https://[::ffff:7f00:1]/x")).toThrow(/private/);
     expect(assertSafePublicHttpsUrl("https://docs.example.com/api").hostname).toBe("docs.example.com");
   });
-  it("fetches public https url via fetcher", async () => {
+  it("fetches public https url via fetcher, follows safe https redirects, and blocks 3xx SSRF redirects", async () => {
     const f = (async () => new Response("<main><h2>Hi</h2><p>Body</p></main>", { status: 200 })) as unknown as typeof fetch;
     const r = await distillTarget({ url: "https://docs.example.com" }, f);
     expect(r.markdown).toContain("## Hi");
     expect(r.estimated_tokens).toBeGreaterThan(0);
+
+    // Safe relative HTTPS redirect succeeds and updates final url
+    const safeRedir = (async (u: string | URL | Request) => {
+      if (String(u) === "https://docs.example.com/old") {
+        return new Response(null, { status: 301, headers: { location: "/new" } });
+      }
+      return new Response("<main><h1>Moved</h1></main>", { status: 200 });
+    }) as unknown as typeof fetch;
+    const r2 = await distillTarget({ url: "https://docs.example.com/old" }, safeRedir);
+    expect(r2.url).toBe("https://docs.example.com/new");
+    expect(r2.markdown).toContain("# Moved");
+
+    // 3xx redirect to private/internal host or IPv4-mapped IPv6 is blocked without contacting target
+    const contacted: string[] = [];
+    const ssrfRedir = (async (u: string | URL | Request) => {
+      const s = String(u);
+      contacted.push(s);
+      if (s.includes("169.254.169.254") || s.includes("7f00:1") || s.includes("127.0.0.1")) {
+        throw new Error("SSRF LEAK");
+      }
+      return new Response(null, { status: 302, headers: { location: "https://[::ffff:127.0.0.1]/secret" } });
+    }) as unknown as typeof fetch;
+    await expect(distillTarget({ url: "https://redir.example.com/go" }, ssrfRedir)).rejects.toThrow(/private/i);
+    expect(contacted).toEqual(["https://redir.example.com/go"]);
   });
 });
 

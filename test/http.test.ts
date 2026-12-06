@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import pkg from "../package.json";
 import serverManifest from "../server.json";
-import { handle, type Env } from "../src/index";
+import { discoveryManifest, handle, type Env } from "../src/index";
 import { SERVICE_VERSION } from "../src/tools";
 
 const HDR = { "content-type": "application/json", accept: "application/json, text/event-stream" };
@@ -36,18 +36,38 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 6 paid tools + sample_tools (v0.4.0)", async () => {
-    expect(pkg.version).toBe("0.4.0");
-    expect(serverManifest.version).toBe("0.4.0");
+  it("initialize and tools/list are free and expose 6 paid tools + sample_tools with annotations (v0.4.1)", async () => {
+    expect(pkg.version).toBe("0.4.1");
+    expect(serverManifest.version).toBe("0.4.1");
     expect(serverManifest.description.length).toBeLessThanOrEqual(100);
-    expect(SERVICE_VERSION).toBe("0.4.0");
+    expect(SERVICE_VERSION).toBe("0.4.1");
     const i = await handle(post(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })), ENV);
     expect(i.status).toBe(200);
     const initJson: any = await i.json();
-    expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.0" });
+    expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.1" });
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill", "x402_endpoint_audit"]);
+    const paidNames = ["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "web_md_distill", "x402_endpoint_audit"];
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual([...paidNames, "sample_tools"].sort());
+    for (const tool of j.result.tools) {
+      expect(typeof tool.title).toBe("string");
+      expect(tool.title.length).toBeGreaterThan(2);
+      if (tool.name === "sample_tools") {
+        expect(tool.annotations).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+      } else {
+        expect(tool.annotations, tool.name).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        });
+      }
+    }
   });
   it("sample_tools is free", async () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
@@ -75,9 +95,118 @@ describe("MCP worker", () => {
       expect(j.result.content[0].text.length).toBeGreaterThan(10);
     }
   });
-  it("batch containing a paid call is gated", async () => {
-    const r = await handle(post([call("sample_tools", {}), call("ci_log_sieve", { log: "x" }, )]), ENV);
+  it("batch containing a paid call is gated when unpaid, and rejected with 400 -32600 + zero settle when paid", async () => {
+    const r = await handle(post([call("sample_tools", {}), call("ci_log_sieve", { log: "x" })]), ENV);
     expect(r.status).toBe(402);
+
+    // (a1) Paid tool + bogus method in one batch must NEVER execute or bypass settle
+    const { f: f1, calls: calls1 } = facilitator(true);
+    const paidMixed = await handle(
+      post(
+        [
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ci_log_sieve", arguments: { log: "error x" } } },
+          { jsonrpc: "2.0", id: 2, method: "bogus/method" },
+        ],
+        { "PAYMENT-SIGNATURE": payHeader },
+      ),
+      ENV,
+      f1,
+    );
+    expect(paidMixed.status).toBe(400);
+    expect(paidMixed.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(((await paidMixed.json()) as any)).toMatchObject({
+      jsonrpc: "2.0",
+      error: { code: -32600, message: "Paid tools/call cannot be batched; send one request per payment" },
+      id: null,
+    });
+    expect(calls1.map((c) => c.split("/").pop())).toEqual(["verify"]);
+
+    // (a2) Multiple paid tools in one batch must also be rejected with 400 -32600 and zero settle
+    const { f: f2, calls: calls2 } = facilitator(true);
+    const multiPaid = await handle(
+      post(
+        [
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ci_log_sieve", arguments: { log: "error a" } } },
+          { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "x402_endpoint_audit", arguments: { url: "https://w.test" } } },
+        ],
+        { "PAYMENT-SIGNATURE": payHeader },
+      ),
+      ENV,
+      f2,
+    );
+    expect(multiPaid.status).toBe(400);
+    expect(multiPaid.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(((await multiPaid.json()) as any).error.code).toBe(-32600);
+    expect(calls2.map((c) => c.split("/").pop())).toEqual(["verify"]);
+  });
+  it("paid tools/call notification without valid request id returns 202 and never settles", async () => {
+    const { f, calls } = facilitator(true);
+    const notifRes = await handle(
+      post(
+        { jsonrpc: "2.0", method: "tools/call", params: { name: "ci_log_sieve", arguments: { log: "error x" } } },
+        { "PAYMENT-SIGNATURE": payHeader },
+      ),
+      ENV,
+      f,
+    );
+    expect(notifRes.status).toBe(202);
+    expect(notifRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(calls).toEqual([]);
+
+    // Non-integer or null id is also never treated as a chargeable JSON-RPC request
+    for (const badId of [null, 1.5]) {
+      const { f: fBad, calls: callsBad } = facilitator(true);
+      const resBad = await handle(
+        post(
+          { jsonrpc: "2.0", id: badId, method: "tools/call", params: { name: "ci_log_sieve", arguments: { log: "error x" } } },
+          { "PAYMENT-SIGNATURE": payHeader },
+        ),
+        ENV,
+        fBad,
+      );
+      expect(resBad.headers.get("PAYMENT-RESPONSE")).toBeNull();
+      expect(callsBad).toEqual([]);
+    }
+  });
+  it("all 7 MCP tools pass TDQS imperative-verb, zero-parenthesis, and tightened Zod schema checks", async () => {
+    const l = await handle(post(rpc("tools/list", {}, 9)), ENV);
+    expect(l.status).toBe(200);
+    const j: any = await l.json();
+    const expectedStarts: Record<string, string> = {
+      ci_log_sieve: "Compress",
+      repo_sec_triage: "Scan",
+      market_edge_feed: "Query",
+      web_md_distill: "Convert",
+      llm_cost_router: "Rank",
+      x402_endpoint_audit: "Audit",
+      sample_tools: "List",
+    };
+    const byName = Object.fromEntries(j.result.tools.map((t: any) => [t.name, t]));
+    expect(Object.keys(byName).sort()).toEqual(Object.keys(expectedStarts).sort());
+    for (const [name, verb] of Object.entries(expectedStarts)) {
+      const desc: string = byName[name].description;
+      expect(desc, name).toMatch(new RegExp(`^${verb}\\b`));
+      expect(desc, name).not.toMatch(/^(Paid|Free)\b/i);
+      expect(desc, name).not.toMatch(/[()]/);
+      if (name !== "sample_tools") {
+        expect(desc, name).toContain("x402");
+        expect(desc, name).toContain("sample=true");
+      }
+    }
+    expect(byName.llm_cost_router.inputSchema.properties.capability.enum).toEqual([
+      "all",
+      "coding",
+      "reasoning",
+      "general",
+      "tool_use",
+      "long_context",
+    ]);
+    expect(byName.ci_log_sieve.inputSchema.properties.log.minLength).toBe(1);
+    expect(byName.repo_sec_triage.inputSchema.properties.code.minLength).toBe(1);
+    expect(byName.market_edge_feed.inputSchema.properties.city.minLength).toBe(1);
+    expect(byName.x402_endpoint_audit.inputSchema.properties.paid_path.minLength).toBe(1);
+    expect(byName.web_md_distill.inputSchema.properties.url.maxLength).toBe(2048);
+    expect(byName.x402_endpoint_audit.inputSchema.properties.url.maxLength).toBe(2048);
   });
   it("valid payment runs the tool and settles", async () => {
     const { f, calls } = facilitator(true);
@@ -123,14 +252,65 @@ describe("MCP worker", () => {
     expect(r.status).toBe(200);
     expect(JSON.parse(((await r.json()) as any).result.content[0].text).verdict).toBe("block");
   });
-  it("GET /.well-known/x402 returns accurate manifest", async () => {
+  it("GET /.well-known/x402 returns accurate manifest with resources, endpoints, and backward-compatible tools", async () => {
     const r = await handle(new Request("https://w.test/.well-known/x402"), { ...ENV, FACILITATOR_URL: "https://fac.test/x/" });
     expect(r.status).toBe(200);
     expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const m: any = await r.json();
     expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
+    expect(m.resources).toEqual([
+      "https://w.test/api/ci-log-sieve",
+      "https://w.test/api/repo-sec-triage",
+      "https://w.test/api/market-edge-feed",
+      "https://w.test/api/web-md-distill",
+      "https://w.test/api/llm-cost-router",
+      "https://w.test/api/x402-endpoint-audit",
+    ]);
+    expect(m.endpoints).toEqual({
+      free: {
+        mcp: "https://w.test/mcp",
+        manifest: "https://w.test/.well-known/x402",
+        openapi: "https://w.test/openapi.json",
+        llms: "https://w.test/llms.txt",
+        health: "https://w.test/health",
+        preview: "https://w.test/api/poly-signals/preview",
+      },
+      paid: {
+        ci_log_sieve: "https://w.test/api/ci-log-sieve",
+        repo_sec_triage: "https://w.test/api/repo-sec-triage",
+        market_edge_feed: "https://w.test/api/market-edge-feed",
+        web_md_distill: "https://w.test/api/web-md-distill",
+        llm_cost_router: "https://w.test/api/llm-cost-router",
+        x402_endpoint_audit: "https://w.test/api/x402-endpoint-audit",
+      },
+    });
     expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"]]);
-    for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
+    for (const t of m.tools) {
+      expect(t.description.length).toBeGreaterThan(10);
+      expect(t.sampleArguments).toEqual({ sample: true });
+      expect(t.endpoint).toMatch(/^https:\/\/w\.test\/api\//);
+    }
+
+    // Every declared resource must answer HTTP 402 before JSON body validation (gold-402 + x402 v2)
+    for (const resourceUrl of m.resources as string[]) {
+      const probe = await handle(new Request(resourceUrl, { method: "POST", body: "not-json" }), ENV);
+      expect(probe.status, resourceUrl).toBe(402);
+      expect(probe.headers.get("PAYMENT-REQUIRED"), resourceUrl).toBeTruthy();
+      expect(probe.headers.get("Access-Control-Expose-Headers"), resourceUrl).toContain("PAYMENT-REQUIRED");
+    }
+
+    // Calling discoveryManifest(env) without origin preserves relative paths
+    const rel = discoveryManifest(ENV);
+    expect(rel.resources).toEqual([
+      "/api/ci-log-sieve",
+      "/api/repo-sec-triage",
+      "/api/market-edge-feed",
+      "/api/web-md-distill",
+      "/api/llm-cost-router",
+      "/api/x402-endpoint-audit",
+    ]);
+    expect(rel.endpoints.free.mcp).toBe("/mcp");
+    expect(rel.endpoints.paid.x402_endpoint_audit).toBe("/api/x402-endpoint-audit");
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
     const m: any = await (await handle(new Request("https://w.test/.well-known/x402"), { ...ENV, FREE_DRY_RUN: "true" })).json();
@@ -168,14 +348,57 @@ describe("MCP worker", () => {
     const spec = (await specRes.json()) as {
       openapi: string;
       info: { "x-guidance": string };
-      paths: Record<string, { post: { "x-payment-info": { price: { mode: string; currency: string; amount: string }; protocols: Array<Record<string, unknown>> }; requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> } } }>;
+      paths: Record<string, { post: { operationId: string; "x-payment-info": { price: { mode: string; currency: string; amount: string }; protocols: Array<Record<string, unknown>> }; requestBody: { content: Record<string, { schema: { properties: Record<string, unknown> } }> }; responses: Record<string, unknown> } }>;
     };
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info["x-guidance"]).toContain("/api/ci-log-sieve");
+    const expectedRoutes: Array<[string, string]> = [
+      ["/api/ci-log-sieve", "0.010000"],
+      ["/api/repo-sec-triage", "0.020000"],
+      ["/api/market-edge-feed", "0.010000"],
+      ["/api/poly-signals", "0.010000"],
+      ["/api/web-md-distill", "0.010000"],
+      ["/api/llm-cost-router", "0.010000"],
+      ["/api/x402-endpoint-audit", "0.020000"],
+    ];
+    const opIds = new Set<string>();
+    for (const [routePath, expectedAmount] of expectedRoutes) {
+      const routeOp = spec.paths[routePath]?.post;
+      expect(routeOp, routePath).toBeTruthy();
+      expect(routeOp["x-payment-info"]).toEqual({
+        price: { mode: "fixed", currency: "USD", amount: expectedAmount },
+        protocols: [{ x402: {} }],
+      });
+      expect(routeOp.requestBody.content["application/json"].schema.properties, routePath).toBeTruthy();
+      expect(routeOp.responses["200"], routePath).toBeTruthy();
+      expect(routeOp.responses["402"], routePath).toBeTruthy();
+      opIds.add(routeOp.operationId);
+    }
+    expect(opIds.size).toBe(expectedRoutes.length);
     const op = spec.paths["/api/ci-log-sieve"].post;
-    expect(op["x-payment-info"].price).toEqual({ mode: "fixed", currency: "USD", amount: "0.010000" });
-    expect(op["x-payment-info"].protocols).toEqual([{ x402: {} }]);
     expect(op.requestBody.content["application/json"].schema.properties.log).toBeTruthy();
+
+    // OpenAPI response schemas match live runtime output (including nullable types and repo_sec_triage fields)
+    const ciResSchema = (op.responses["200"] as any).content["application/json"].schema;
+    expect(ciResSchema.properties.root_cause.type).toEqual(["string", "null"]);
+
+    const secResSchema = (spec.paths["/api/repo-sec-triage"].post.responses["200"] as any).content["application/json"].schema;
+    expect(secResSchema.required).toEqual(["total_findings", "by_severity", "findings", "verdict"]);
+    expect(secResSchema.properties).toHaveProperty("total_findings");
+    expect(secResSchema.properties).toHaveProperty("by_severity");
+    expect(secResSchema.properties).toHaveProperty("findings");
+    expect(secResSchema.properties).toHaveProperty("verdict");
+    expect(secResSchema.properties).not.toHaveProperty("finding_count");
+
+    const auditResSchema = (spec.paths["/api/x402-endpoint-audit"].post.responses["200"] as any).content["application/json"].schema;
+    expect(auditResSchema.properties.x402_version.type).toEqual(["integer", "null"]);
+
+    const secSample = await handle(new Request("https://w.test/api/repo-sec-triage?sample=true", { method: "POST" }), ENV);
+    expect(secSample.status).toBe(200);
+    const secSampleJson = (await secSample.json()) as Record<string, unknown>;
+    for (const reqKey of secResSchema.required as string[]) {
+      expect(secSampleJson).toHaveProperty(reqKey);
+    }
 
     // Even malformed/empty body without payment must hit 402 before 400 validation
     const unpaidBadBody = await handle(new Request("https://w.test/api/ci-log-sieve", { method: "POST", body: "not-json" }), ENV);
@@ -222,7 +445,7 @@ describe("MCP worker", () => {
     const llms = await handle(new Request("https://w.test/llms.txt"), ENV);
     expect(llms.status).toBe(200);
     const llmsText = await llms.text();
-    expect(llmsText).toContain("0.4.0");
+    expect(llmsText).toContain("0.4.1");
     expect(llmsText).toContain("/mcp");
     expect(llmsText).toContain("web_md_distill");
     expect(llmsText).toContain("x402_endpoint_audit");
@@ -231,7 +454,7 @@ describe("MCP worker", () => {
 
   it("x402_endpoint_audit enforces $0.02 402 gate, serves offline sample, validates OpenAPI schema, self-audits to 100/A, and blocks SSRF", async () => {
     const spec: any = await (await handle(new Request("https://w.test/openapi.json"), ENV)).json();
-    expect(spec.info.version).toBe("0.4.0");
+    expect(spec.info.version).toBe("0.4.1");
     expect(spec.info["x-guidance"]).toContain("/api/x402-endpoint-audit");
     const auditOp = spec.paths["/api/x402-endpoint-audit"].post;
     expect(auditOp.operationId).toBe("x402_endpoint_audit");
@@ -318,6 +541,22 @@ describe("MCP worker", () => {
     expect(ssrfRes.status).toBe(400);
     expect(((await ssrfRes.json()) as any).error).toMatch(/private/i);
     expect(ssrfCalls.some((u) => u.endsWith("/settle"))).toBe(false);
+
+    // SSRF attempt on MCP endpoint must also NOT settle payment
+    const mcpSsrfCalls: string[] = [];
+    const mcpSsrfFac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      mcpSsrfCalls.push(urlStr);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      return Response.json({ success: true });
+    }) as unknown as typeof fetch;
+    const mcpSsrfRes = await handle(
+      post(call("x402_endpoint_audit", { url: "https://169.254.169.254/latest/meta-data" }), { "X-PAYMENT": payHeader }),
+      ENV,
+      mcpSsrfFac,
+    );
+    expect(mcpSsrfRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(mcpSsrfCalls.some((u) => u.endsWith("/settle"))).toBe(false);
   });
 
   it("GET / negotiates Interactive HTML Playground vs backward-compatible JSON, while GET /health always returns JSON", async () => {
@@ -358,13 +597,14 @@ describe("MCP worker", () => {
     expect(htmlRes.headers.get("vary")).toContain("Accept");
     const html = await htmlRes.text();
     expect(html).toContain("<!DOCTYPE html>");
-    expect(html).toContain("v0.4.0");
+    expect(html).toContain("v0.4.1");
     expect(html).toContain("x402_endpoint_audit");
     expect(html).toContain("ci_log_sieve");
     expect(html).toContain("?sample=true");
     expect(html).toContain("/api/poly-signals/preview");
     expect(html).toContain("mcpServers");
     expect(html).toContain("curl ");
+    expect(html).toContain("https://glama.ai/mcp/connectors/io.github.xgbtxy/cf-x402-mcp");
     // Zero external CDN script/stylesheet links
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
@@ -374,5 +614,34 @@ describe("MCP worker", () => {
     expect(healthHtmlReq.status).toBe(200);
     expect(healthHtmlReq.headers.get("content-type")).toContain("application/json");
     expect(await healthHtmlReq.json()).toEqual(expectedJson);
+  });
+
+  it("web_md_distill blocks redirect SSRF and IPv4-mapped IPv6 on REST/MCP without settling payment", async () => {
+    const called: string[] = [];
+    const redirectFac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      called.push(urlStr);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      if (urlStr.endsWith("/settle")) return Response.json({ success: true });
+      if (urlStr.includes("169.254.169.254") || urlStr.includes("127.0.0.1")) {
+        throw new Error("SSRF LEAK: private redirect target contacted!");
+      }
+      return new Response(null, { status: 302, headers: { location: "https://169.254.169.254/latest/meta-data" } });
+    }) as unknown as typeof fetch;
+
+    const restRes = await handle(
+      new Request("https://w.test/api/web-md-distill", {
+        method: "POST",
+        headers: { "X-PAYMENT": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://redir.example.com/start" }),
+      }),
+      ENV,
+      redirectFac,
+    );
+    expect(restRes.status).toBe(400);
+    expect(((await restRes.json()) as any).error).toMatch(/private/i);
+    expect(restRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(called.some((u) => u.endsWith("/settle"))).toBe(false);
+    expect(called.some((u) => u.includes("169.254.169.254"))).toBe(false);
   });
 });
