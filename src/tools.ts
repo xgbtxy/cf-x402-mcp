@@ -5,6 +5,9 @@ import { triageSnippet } from "./core/repoSecTriage.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { distillTarget } from "./core/webDistill.js";
 import { routeLlmCost } from "./core/llmCostRouter.js";
+import { auditX402Endpoint, auditX402Sample } from "./core/x402Audit.js";
+
+export const SERVICE_VERSION = "0.4.0";
 
 export const PRICES = {
   ci_log_sieve: "0.01",
@@ -12,6 +15,7 @@ export const PRICES = {
   market_edge_feed: "0.01",
   web_md_distill: "0.01",
   llm_cost_router: "0.01",
+  x402_endpoint_audit: "0.02",
 } as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
@@ -20,6 +24,7 @@ export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
   market_edge_feed: "Quant edge signals (signals_public.json schema); demo data if unconfigured.",
   web_md_distill: "Convert a public HTTPS URL or raw HTML into clean LLM-ready Markdown, headings, and links.",
   llm_cost_router: "Rank 12 official LLM APIs, compute 80/20 hybrid routing savings, and match 5 official free-credit/off-peak programs.",
+  x402_endpoint_audit: "Audit a public HTTPS x402 server (/.well-known/x402, /openapi.json, /llms.txt, HTTP 402 + CORS) with 0-100 score and fixes.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -74,6 +79,16 @@ export async function runPaidTool(
       include_market_benchmark: typeof args.include_market_benchmark === "boolean" ? args.include_market_benchmark : undefined,
     });
   }
+  if (tool === "x402_endpoint_audit") {
+    if (isSample) return auditX402Sample();
+    return auditX402Endpoint(
+      {
+        url: typeof args.url === "string" ? args.url : "",
+        paid_path: typeof args.paid_path === "string" && args.paid_path.trim() ? args.paid_path.trim() : undefined,
+      },
+      fetcher,
+    );
+  }
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
   const file = await loadSignals(isSample ? {} : env, fetcher);
@@ -82,7 +97,7 @@ export async function runPaidTool(
 }
 
 export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpServer {
-  const s = new McpServer({ name: "cf-x402-mcp", version: "0.2.0" });
+  const s = new McpServer({ name: "cf-x402-mcp", version: SERVICE_VERSION });
   const sample = z.boolean().optional().describe("true = free sample output on built-in input (no payment)");
 
   s.registerTool("ci_log_sieve", {
@@ -121,6 +136,15 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
       sample,
     },
   }, async (args) => text(await runPaidTool("llm_cost_router", args, env, fetcher)));
+
+  s.registerTool("x402_endpoint_audit", {
+    description: "Paid $0.02. Audit a public HTTPS x402 server (/.well-known/x402, /openapi.json, /llms.txt, HTTP 402 + CORS) with 0-100 score and fixes.",
+    inputSchema: {
+      url: z.string().url().optional().describe("Public HTTPS origin or endpoint URL to audit"),
+      paid_path: z.string().max(256).optional().describe("Optional paid route path to probe for HTTP 402 + CORS"),
+      sample,
+    },
+  }, async (args) => text(await runPaidTool("x402_endpoint_audit", args, env, fetcher)));
 
   s.registerTool("sample_tools", {
     description: "Free. Lists paid tools, prices and a free sample call for each.",

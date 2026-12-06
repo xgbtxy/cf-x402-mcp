@@ -4,6 +4,7 @@ import { triageSnippet } from "../src/core/repoSecTriage";
 import { loadSignals, queryEdge, normalizeSignals, DEMO_SIGNALS } from "../src/core/marketEdge";
 import { assertSafePublicHttpsUrl, distillHtmlToMarkdown, distillTarget } from "../src/core/webDistill";
 import { routeLlmCost, OFFICIAL_MODELS, FREE_CREDITS_PROGRAMS } from "../src/core/llmCostRouter";
+import { assertSafeAuditUrl, auditX402Endpoint, auditX402Sample } from "../src/core/x402Audit";
 import { usdToAtomic, buildRequirements, isValidAddress, PLACEHOLDER_PAY_TO } from "../src/x402";
 
 const LOG = [
@@ -141,6 +142,243 @@ describe("llmCostRouter", () => {
     const raw = JSON.stringify(r);
     expect(raw).not.toMatch(/t\.me\//i);
     expect(raw).not.toMatch(/@[A-Za-z0-9_]{3,}/);
+  });
+});
+
+describe("x402Audit", () => {
+  it("blocks non-https, credentials, localhost, private IPv4, IPv6 ULA/loopback, and IPv4-mapped IPv6 (SSRF guard)", () => {
+    const blocked = [
+      "http://example.com",
+      "ftp://example.com/x",
+      "https://user:pass@example.com",
+      "https://localhost",
+      "https://localhost.",
+      "https://api.localhost",
+      "https://svc.local",
+      "https://meta.internal",
+      "https://0.0.0.0",
+      "https://127.0.0.1/api",
+      "https://127.42.0.1",
+      "https://10.0.0.1",
+      "https://172.16.0.1",
+      "https://172.31.255.254",
+      "https://192.168.1.10",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/api",
+      "https://[fc00::1]/api",
+      "https://[fd12:3456::1]/api",
+      "https://[fe80::1]/api",
+      "https://[::ffff:127.0.0.1]/api",
+      "https://[::ffff:169.254.169.254]/latest",
+      "https://[::ffff:10.0.0.5]/internal",
+    ];
+    for (const u of blocked) {
+      expect(() => assertSafeAuditUrl(u), u).toThrow();
+    }
+    expect(assertSafeAuditUrl("https://api.example.com/v1").hostname).toBe("api.example.com");
+    expect(assertSafeAuditUrl("https://172.15.0.1").hostname).toBe("172.15.0.1");
+    expect(assertSafeAuditUrl("https://172.32.0.1").hostname).toBe("172.32.0.1");
+  });
+
+  it("rejects SSRF targets and cross-origin paid_path before calling fetcher", async () => {
+    const mustNotRun = (async () => { throw new Error("fetcher must not be called"); }) as unknown as typeof fetch;
+    await expect(auditX402Endpoint({ url: "https://127.0.0.1" }, mustNotRun)).rejects.toThrow(/private/i);
+    await expect(auditX402Endpoint({ url: "http://api.example.com" }, mustNotRun)).rejects.toThrow(/https/i);
+    await expect(auditX402Endpoint({ url: "https://api.example.com", paid_path: "https://127.0.0.1/leak" }, mustNotRun)).rejects.toThrow();
+    await expect(auditX402Endpoint({ url: "https://api.example.com", paid_path: "//other.example.com/paid" }, mustNotRun)).rejects.toThrow(/same origin/i);
+  });
+
+  it("scores a fully compliant x402 v2 server >= 90 (100 / A) and auto-discovers paid route", async () => {
+    const challenge = {
+      x402Version: 2,
+      error: "payment required",
+      accepts: [{ scheme: "exact", network: "eip155:8453", amount: "10000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: "0x" + "a".repeat(40) }],
+    };
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (u.pathname === "/.well-known/x402") {
+        return Response.json({
+          x402Version: 2,
+          network: "eip155:8453",
+          asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          payTo: "0x" + "a".repeat(40),
+          tools: [{ name: "analyze" }],
+        });
+      }
+      if (u.pathname === "/openapi.json") {
+        return Response.json({
+          openapi: "3.1.0",
+          info: { title: "demo", version: "1.0.0" },
+          paths: {
+            "/api/analyze": {
+              post: {
+                "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: "0.010000" }, protocols: [{ x402: {} }] },
+                requestBody: { content: { "application/json": { schema: { type: "object", properties: { q: { type: "string" } } } } } },
+                responses: {
+                  "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } },
+                  "402": { description: "Payment Required" },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (u.pathname === "/llms.txt") {
+        return new Response("# Demo x402 Server\n\nMCP endpoint: https://good.example.com/mcp\nOpenAPI: /openapi.json", {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        });
+      }
+      if (u.pathname === "/api/analyze" && method === "POST") {
+        return new Response(JSON.stringify(challenge), {
+          status: 402,
+          headers: {
+            "content-type": "application/json",
+            "PAYMENT-REQUIRED": btoa(JSON.stringify(challenge)),
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await auditX402Endpoint({ url: "https://good.example.com" }, mockFetch);
+    expect(r.score).toBe(100);
+    expect(r.grade).toBe("A");
+    expect(r.x402_version).toBe(2);
+    expect(r.checks).toHaveLength(4);
+    expect(r.checks.every((c) => c.status === "pass")).toBe(true);
+    expect(r.issues).toEqual([]);
+    expect(r.recommendations).toEqual([]);
+  });
+
+  it("falls back from POST 405 to GET when auditing GET-based paid routes", async () => {
+    const challenge = { x402Version: 2, accepts: [{ scheme: "exact" }] };
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(input));
+      const method = (init?.method || "GET").toUpperCase();
+      if (u.pathname === "/.well-known/x402") {
+        return Response.json({ x402Version: 2, network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", payTo: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" });
+      }
+      if (u.pathname === "/openapi.json") {
+        return Response.json({
+          openapi: "3.1.0",
+          paths: {
+            "/analyze": {
+              get: {
+                "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: "0.01" }, protocols: [{ x402: {} }] },
+                parameters: [{ name: "q", in: "query", schema: { type: "string" } }],
+                responses: { "200": { content: { "application/json": { schema: { type: "object" } } } }, "402": { description: "Pay" } },
+              },
+            },
+          },
+        });
+      }
+      if (u.pathname === "/llms.txt") return new Response("# Solana x402\n\nUse https://sol.example.com/analyze via x402.", { status: 200 });
+      if (u.pathname === "/analyze") {
+        if (method === "POST") return new Response("method not allowed", { status: 405 });
+        return new Response(JSON.stringify(challenge), {
+          status: 402,
+          headers: {
+            "PAYMENT-REQUIRED": btoa(JSON.stringify(challenge)),
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "PAYMENT-REQUIRED",
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await auditX402Endpoint({ url: "https://sol.example.com", paid_path: "/analyze" }, mockFetch);
+    expect(r.score).toBe(100);
+    expect(r.grade).toBe("A");
+    expect(r.checks.find((c) => c.id === "payment_402_challenge")?.details.method).toBe("GET");
+  });
+
+  it("scores missing manifest and ungated/failing 402 target as F with actionable issues", async () => {
+    const mockFetch = (async (input: string | URL | Request) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/api/paid") return Response.json({ leaked: true }, { status: 200 });
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await auditX402Endpoint({ url: "https://broken.example.com", paid_path: "/api/paid" }, mockFetch);
+    expect(r.score).toBe(0);
+    expect(r.grade).toBe("F");
+    expect(r.x402_version).toBeNull();
+    expect(r.issues.map((i) => i.code)).toEqual(expect.arrayContaining([
+      "well_known_missing",
+      "openapi_missing",
+      "llms_txt_missing",
+      "unpaid_request_not_gated",
+      "missing_payment_required_header",
+      "cors_missing_expose_payment_required",
+    ]));
+    expect(r.recommendations.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("blocks redirect-based SSRF to private hosts without contacting redirect target", async () => {
+    const called: string[] = [];
+    const mockFetch = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      called.push(urlStr);
+      if (urlStr.includes("169.254.169.254") || urlStr.includes("127.0.0.1")) {
+        throw new Error("SSRF LEAK: private host was fetched!");
+      }
+      return new Response(null, { status: 302, headers: { location: "https://169.254.169.254/latest/meta-data" } });
+    }) as unknown as typeof fetch;
+
+    const r = await auditX402Endpoint({ url: "https://redir.example.com", paid_path: "/api/x" }, mockFetch);
+    expect(r.score).toBe(0);
+    expect(r.grade).toBe("F");
+    expect(called.every((u) => u.startsWith("https://redir.example.com"))).toBe(true);
+  });
+
+  it("discovers paid path from /.well-known/x402 resources when /openapi.json is absent", async () => {
+    const challenge = { x402Version: 2, accepts: [{ scheme: "exact" }] };
+    const mockFetch = (async (input: string | URL | Request) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/.well-known/x402") {
+        return Response.json({
+          x402Version: 2,
+          network: "eip155:8453",
+          asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          payTo: "0x" + "b".repeat(40),
+          resources: ["POST /api/from-manifest"],
+        });
+      }
+      if (u.pathname === "/api/from-manifest") {
+        return new Response(JSON.stringify(challenge), {
+          status: 402,
+          headers: {
+            "PAYMENT-REQUIRED": btoa(JSON.stringify(challenge)),
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "PAYMENT-REQUIRED",
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await auditX402Endpoint({ url: "https://manifest-only.example.com" }, mockFetch);
+    expect(r.score).toBe(60);
+    expect(r.grade).toBe("D");
+    expect(r.checks.find((c) => c.id === "payment_402_challenge")?.status).toBe("pass");
+    expect(r.checks.find((c) => c.id === "payment_402_challenge")?.url).toBe("https://manifest-only.example.com/api/from-manifest");
+  });
+
+  it("returns deterministic offline sample without network requests", () => {
+    const a = auditX402Sample();
+    const b = auditX402Sample();
+    expect(a).toEqual(b);
+    expect(a.score).toBeGreaterThanOrEqual(90);
+    expect(a.grade).toBe("A");
+    expect(a.x402_version).toBe(2);
+    expect(a.checks).toHaveLength(4);
+    expect(Array.isArray(a.issues)).toBe(true);
+    expect(Array.isArray(a.recommendations)).toBe(true);
   });
 });
 

@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
+import pkg from "../package.json";
+import serverManifest from "../server.json";
 import { handle, type Env } from "../src/index";
+import { SERVICE_VERSION } from "../src/tools";
 
 const HDR = { "content-type": "application/json", accept: "application/json, text/event-stream" };
 const rpc = (method: string, params?: unknown, id = 1) => ({ jsonrpc: "2.0", id, method, params });
@@ -23,7 +26,7 @@ const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
 describe("MCP worker", () => {
   it("health lists prices", async () => {
     const r = await handle(new Request("https://w.test/health"), ENV);
-    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01" } });
+    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02" } });
   });
   it("404 and 405 paths", async () => {
     expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
@@ -33,18 +36,24 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 5 paid tools + sample_tools", async () => {
+  it("initialize and tools/list are free and expose 6 paid tools + sample_tools (v0.4.0)", async () => {
+    expect(pkg.version).toBe("0.4.0");
+    expect(serverManifest.version).toBe("0.4.0");
+    expect(serverManifest.description.length).toBeLessThanOrEqual(100);
+    expect(SERVICE_VERSION).toBe("0.4.0");
     const i = await handle(post(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })), ENV);
     expect(i.status).toBe(200);
+    const initJson: any = await i.json();
+    expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.0" });
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill"]);
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill", "x402_endpoint_audit"]);
   });
   it("sample_tools is free", async () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
     expect(r.status).toBe(200);
     const j: any = await r.json();
-    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(5);
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(6);
   });
   it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
     const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
@@ -58,8 +67,9 @@ describe("MCP worker", () => {
     expect(((await r2.json()) as any).accepts[0].amount).toBe("10000");
   });
   it("sample:true is free for each paid tool", async () => {
-    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router"]) {
-      const r = await handle(post(call(n, { sample: true })), ENV);
+    const mustNotFetch = (async () => { throw new Error("sample must not fetch"); }) as unknown as typeof fetch;
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router", "x402_endpoint_audit"]) {
+      const r = await handle(post(call(n, { sample: true })), ENV, mustNotFetch);
       expect(r.status, n).toBe(200);
       const j: any = await r.json();
       expect(j.result.content[0].text.length).toBeGreaterThan(10);
@@ -119,7 +129,7 @@ describe("MCP worker", () => {
     expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const m: any = await r.json();
     expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
-    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"]]);
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"]]);
     for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
@@ -212,7 +222,157 @@ describe("MCP worker", () => {
     const llms = await handle(new Request("https://w.test/llms.txt"), ENV);
     expect(llms.status).toBe(200);
     const llmsText = await llms.text();
+    expect(llmsText).toContain("0.4.0");
     expect(llmsText).toContain("/mcp");
     expect(llmsText).toContain("web_md_distill");
+    expect(llmsText).toContain("x402_endpoint_audit");
+    expect(llmsText).toContain("/api/x402-endpoint-audit");
+  });
+
+  it("x402_endpoint_audit enforces $0.02 402 gate, serves offline sample, validates OpenAPI schema, self-audits to 100/A, and blocks SSRF", async () => {
+    const spec: any = await (await handle(new Request("https://w.test/openapi.json"), ENV)).json();
+    expect(spec.info.version).toBe("0.4.0");
+    expect(spec.info["x-guidance"]).toContain("/api/x402-endpoint-audit");
+    const auditOp = spec.paths["/api/x402-endpoint-audit"].post;
+    expect(auditOp.operationId).toBe("x402_endpoint_audit");
+    expect(auditOp["x-payment-info"]).toEqual({
+      price: { mode: "fixed", currency: "USD", amount: "0.020000" },
+      protocols: [{ x402: {} }],
+    });
+    expect(auditOp.requestBody.content["application/json"].schema.properties.url).toBeTruthy();
+    expect(auditOp.requestBody.content["application/json"].schema.properties.paid_path).toBeTruthy();
+    expect(auditOp.responses["200"].content["application/json"].schema.required).toEqual(
+      expect.arrayContaining(["url", "score", "grade", "checks", "issues", "recommendations"]),
+    );
+    expect(auditOp.responses["402"]).toBeTruthy();
+
+    // Unpaid REST call -> 402 ($0.02 = 20000 atomic USDC)
+    const unpaidRest = await handle(new Request("https://w.test/api/x402-endpoint-audit", { method: "POST", body: "{}" }), ENV);
+    expect(unpaidRest.status).toBe(402);
+    expect(unpaidRest.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    expect(((await unpaidRest.json()) as any).accepts[0].amount).toBe("20000");
+
+    // Unpaid MCP call -> 402 ($0.02 = 20000 atomic USDC)
+    const unpaidMcp = await handle(post(call("x402_endpoint_audit", { url: "https://w.test" })), ENV);
+    expect(unpaidMcp.status).toBe(402);
+    expect(((await unpaidMcp.json()) as any).accepts[0].amount).toBe("20000");
+
+    // Sample REST call -> 200 with zero outbound fetches
+    const mustNotFetch = (async () => { throw new Error("must not fetch in sample"); }) as unknown as typeof fetch;
+    const sampleRes = await handle(new Request("https://w.test/api/x402-endpoint-audit?sample=true", { method: "POST" }), ENV, mustNotFetch);
+    expect(sampleRes.status).toBe(200);
+    const sampleJson: any = await sampleRes.json();
+    expect(sampleJson).toMatchObject({ score: 90, grade: "A", x402_version: 2 });
+    expect(sampleJson.checks).toHaveLength(4);
+
+    // Paid REST call self-auditing cf-x402-mcp itself -> 100 / A + settles payment
+    const settledCalls: string[] = [];
+    const selfAndFacFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.includes("/verify")) {
+        settledCalls.push("verify");
+        return Response.json({ isValid: true });
+      }
+      if (urlStr.includes("/settle")) {
+        settledCalls.push("settle");
+        return Response.json({ success: true, transaction: "0xaudit" });
+      }
+      return handle(new Request(urlStr, init), ENV);
+    }) as unknown as typeof fetch;
+
+    const paidRes = await handle(
+      new Request("https://w.test/api/x402-endpoint-audit", {
+        method: "POST",
+        headers: { "X-PAYMENT": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://w.test" }),
+      }),
+      ENV,
+      selfAndFacFetch,
+    );
+    expect(paidRes.status).toBe(200);
+    expect(paidRes.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(settledCalls).toEqual(["verify", "settle"]);
+    const selfAudit: any = await paidRes.json();
+    expect(selfAudit.score).toBe(100);
+    expect(selfAudit.grade).toBe("A");
+    expect(selfAudit.x402_version).toBe(2);
+    expect(selfAudit.issues).toEqual([]);
+
+    // SSRF attempt on REST endpoint returns 400 and does NOT settle payment
+    const ssrfCalls: string[] = [];
+    const ssrfFac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      ssrfCalls.push(urlStr);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      return Response.json({ success: true });
+    }) as unknown as typeof fetch;
+    const ssrfRes = await handle(
+      new Request("https://w.test/api/x402-endpoint-audit", {
+        method: "POST",
+        headers: { "X-PAYMENT": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://169.254.169.254/latest/meta-data" }),
+      }),
+      ENV,
+      ssrfFac,
+    );
+    expect(ssrfRes.status).toBe(400);
+    expect(((await ssrfRes.json()) as any).error).toMatch(/private/i);
+    expect(ssrfCalls.some((u) => u.endsWith("/settle"))).toBe(false);
+  });
+
+  it("GET / negotiates Interactive HTML Playground vs backward-compatible JSON, while GET /health always returns JSON", async () => {
+    const expectedJson = {
+      name: "cf-x402-mcp",
+      mcp: "/mcp",
+      openapi: "/openapi.json",
+      preview: "/api/poly-signals/preview",
+      prices_usdc: {
+        ci_log_sieve: "0.01",
+        repo_sec_triage: "0.02",
+        market_edge_feed: "0.01",
+        web_md_distill: "0.01",
+        llm_cost_router: "0.01",
+        x402_endpoint_audit: "0.02",
+      },
+      free_dry_run: false,
+    };
+
+    // Default (no Accept), */*, application/json, and JSON-preferred Accept all return exact JSON
+    for (const accept of [undefined, "*/*", "application/json", "application/json, text/html;q=0.8", "application/json, text/html", "text/html;q=0"]) {
+      const headers: Record<string, string> = accept ? { accept } : {};
+      const res = await handle(new Request("https://w.test/", { headers }), ENV);
+      expect(res.status, String(accept)).toBe(200);
+      expect(res.headers.get("content-type"), String(accept)).toContain("application/json");
+      expect(await res.json(), String(accept)).toEqual(expectedJson);
+    }
+
+    // Browser Accept: text/html serves zero-CDN dark Interactive Playground HTML
+    const htmlRes = await handle(
+      new Request("https://w.test/", {
+        headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" },
+      }),
+      ENV,
+    );
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-type")).toContain("text/html");
+    expect(htmlRes.headers.get("vary")).toContain("Accept");
+    const html = await htmlRes.text();
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain("v0.4.0");
+    expect(html).toContain("x402_endpoint_audit");
+    expect(html).toContain("ci_log_sieve");
+    expect(html).toContain("?sample=true");
+    expect(html).toContain("/api/poly-signals/preview");
+    expect(html).toContain("mcpServers");
+    expect(html).toContain("curl ");
+    // Zero external CDN script/stylesheet links
+    expect(html).not.toMatch(/<script[^>]+src=/i);
+    expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
+
+    // GET /health ALWAYS returns JSON even if Accept: text/html
+    const healthHtmlReq = await handle(new Request("https://w.test/health", { headers: { accept: "text/html" } }), ENV);
+    expect(healthHtmlReq.status).toBe(200);
+    expect(healthHtmlReq.headers.get("content-type")).toContain("application/json");
+    expect(await healthHtmlReq.json()).toEqual(expectedJson);
   });
 });

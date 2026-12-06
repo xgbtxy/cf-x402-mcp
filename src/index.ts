@@ -1,7 +1,8 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { buildServer, isPaidTool, PRICES, runPaidTool, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
+import { buildServer, isPaidTool, PRICES, runPaidTool, SERVICE_VERSION, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
 import { buildRequirements, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type X402Env } from "./x402.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
+import { prefersHtml, renderPlaygroundHtml } from "./playground.js";
 
 const reqPathPreview = (p: string) => p === "/api/poly-signals/preview";
 
@@ -12,6 +13,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/poly-signals": "market_edge_feed",
   "/api/web-md-distill": "web_md_distill",
   "/api/llm-cost-router": "llm_cost_router",
+  "/api/x402-endpoint-audit": "x402_endpoint_audit",
 };
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
@@ -170,6 +172,29 @@ const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
       required: ["ranked_models", "hybrid_80_20"],
     },
   },
+  x402_endpoint_audit: {
+    req: {
+      type: "object",
+      properties: {
+        url: { type: "string", format: "uri", description: "Public HTTPS origin or endpoint URL of the x402 server to audit" },
+        paid_path: { type: "string", description: "Optional paid route path (e.g. /api/ci-log-sieve) to probe for HTTP 402 challenge and CORS headers" },
+      },
+      required: ["url"],
+    },
+    res: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        score: { type: "integer", minimum: 0, maximum: 100 },
+        grade: { type: "string", enum: ["A", "B", "C", "D", "F"] },
+        x402_version: { type: "integer", description: "Detected x402 protocol version when present" },
+        checks: { type: "array", items: { type: "object" } },
+        issues: { type: "array", items: { type: "object" } },
+        recommendations: { type: "array", items: { type: "string" } },
+      },
+      required: ["url", "score", "grade", "checks", "issues", "recommendations"],
+    },
+  },
 };
 
 export function openApiSpec(origin: string, env: Env) {
@@ -203,9 +228,9 @@ export function openApiSpec(origin: string, env: Env) {
     openapi: "3.1.0",
     info: {
       title: "cf-x402-mcp",
-      version: "0.3.0",
-      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router).",
-      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), or POST /api/llm-cost-router ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      version: SERVICE_VERSION,
+      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router, x402 endpoint compliance auditor).",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), POST /api/llm-cost-router ($0.01), or POST /api/x402-endpoint-audit ($0.02) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
     },
     servers: [{ url: origin }],
@@ -250,10 +275,11 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/llms.txt") {
     const lines = [
-      "# cf-x402-mcp",
+      `# cf-x402-mcp (v${SERVICE_VERSION})`,
       "",
       "> Pay-per-call MCP and REST developer tools settled in USDC on Base (eip155:8453) via x402 v2.",
       "",
+      `- Interactive Playground (HTML via Accept: text/html): ${url.origin}/`,
       `- MCP Endpoint (Streamable HTTP): ${url.origin}/mcp`,
       `- Discovery Manifest: ${url.origin}/.well-known/x402`,
       `- OpenAPI 3.1 Spec: ${url.origin}/openapi.json`,
@@ -262,12 +288,24 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
       "## Tools",
       ...(Object.keys(PRICES) as PaidTool[]).map((t) => `- \`${t}\` ($${PRICES[t]} USDC): ${TOOL_DESCRIPTIONS[t]}`),
       "",
+      "## REST Routes (POST)",
+      ...Object.entries(API_ROUTES).map(([route, tool]) => `- \`POST ${route}\` -> \`${tool}\` ($${PRICES[tool]} USDC)`),
+      "",
       "Pass `{\"sample\": true}` in MCP `tools/call` or `?sample=true` on POST `/api/*` routes for free sample output.",
     ];
     return new Response(lines.join("\n"), { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
   }
+  if (url.pathname === "/" && prefersHtml(request)) {
+    return new Response(renderPlaygroundHtml(url.origin, env), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", vary: "Accept" },
+    });
+  }
   if (url.pathname === "/" || url.pathname === "/health") {
-    return Response.json({ name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) });
+    return Response.json(
+      { name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) },
+      url.pathname === "/" ? { headers: { vary: "Accept" } } : undefined,
+    );
   }
   if (reqPathPreview(url.pathname) && request.method === "GET") {
     const file = await loadSignals(env, fetcher);
@@ -294,7 +332,12 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
     try { const raw = await request.text(); if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>; } catch {
       return Response.json({ error: "invalid JSON body" }, { status: 400 });
     }
-    const out = await runPaidTool(apiTool, sampleQuery ? { ...body, sample: true } : body, env, fetcher);
+    let out: unknown;
+    try {
+      out = await runPaidTool(apiTool, sampleQuery ? { ...body, sample: true } : body, env, fetcher);
+    } catch (err) {
+      return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+    }
     return attachSettlement(Response.json(out), settle);
   }
 

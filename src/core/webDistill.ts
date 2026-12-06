@@ -103,7 +103,7 @@ export async function distillTarget(
   if (!opts.url) throw new Error("either url or html is required");
   const safeUrl = assertSafePublicHttpsUrl(opts.url);
   const res = await fetcher(safeUrl.toString(), {
-    headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.9", "user-agent": "cf-x402-mcp/0.1" },
+    headers: { accept: "text/html,application/xhtml+xml,text/plain;q=0.9", "user-agent": "cf-x402-mcp/0.4" },
   });
   if (!res.ok) throw new Error(`fetch failed: HTTP ${res.status}`);
   const html = (await res.text()).slice(0, 500_000);
