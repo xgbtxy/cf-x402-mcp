@@ -384,7 +384,7 @@ export function renderPlaygroundHtml(origin: string, env: X402Env): string {
     </section>
 
     <footer>
-      <span>payTo: ${escapeHtml(payTo)}</span>
+      <span>payTo: ${escapeHtml(payTo)} · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/cf-x402-mcp" rel="noopener">Glama MCP Connector</a></span>
       <span>JSON API clients requesting Accept: application/json receive the compact status payload at GET / and GET /health.</span>
     </footer>
   </div>

@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml)
 [![x402scan](https://img.shields.io/badge/x402scan-listed-brightgreen)](https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec)
+[![xgbtxy/cf-x402-mcp MCP server](https://glama.ai/mcp/servers/xgbtxy/cf-x402-mcp/badges/score.svg)](https://glama.ai/mcp/servers/xgbtxy/cf-x402-mcp)
 [![Version](https://img.shields.io/badge/version-0.4.0-informational)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
