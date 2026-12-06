@@ -26,7 +26,7 @@ const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
 describe("MCP worker", () => {
   it("health lists prices", async () => {
     const r = await handle(new Request("https://w.test/health"), ENV);
-    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02" } });
+    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02", ai_floor_redline_audit: "0.01" } });
   });
   it("404 and 405 paths", async () => {
     expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
@@ -36,7 +36,7 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 6 paid tools + sample_tools (v0.4.0)", async () => {
+  it("initialize and tools/list are free and expose 7 paid tools + sample_tools (v0.4.0)", async () => {
     expect(pkg.version).toBe("0.4.0");
     expect(serverManifest.version).toBe("0.4.0");
     expect(serverManifest.description.length).toBeLessThanOrEqual(100);
@@ -47,13 +47,13 @@ describe("MCP worker", () => {
     expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.0" });
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill", "x402_endpoint_audit"]);
+    expect(j.result.tools.map((t: any) => t.name).sort()).toEqual(["ai_floor_redline_audit", "ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "sample_tools", "web_md_distill", "x402_endpoint_audit"]);
   });
   it("sample_tools is free", async () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
     expect(r.status).toBe(200);
     const j: any = await r.json();
-    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(6);
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(7);
   });
   it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
     const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
@@ -68,7 +68,7 @@ describe("MCP worker", () => {
   });
   it("sample:true is free for each paid tool", async () => {
     const mustNotFetch = (async () => { throw new Error("sample must not fetch"); }) as unknown as typeof fetch;
-    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router", "x402_endpoint_audit"]) {
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router", "x402_endpoint_audit", "ai_floor_redline_audit"]) {
       const r = await handle(post(call(n, { sample: true })), ENV, mustNotFetch);
       expect(r.status, n).toBe(200);
       const j: any = await r.json();
@@ -129,7 +129,7 @@ describe("MCP worker", () => {
     expect(r.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const m: any = await r.json();
     expect(m).toMatchObject({ x402Version: 2, service: "cf-x402-mcp", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: ENV.PAY_TO, mcpEndpoint: "/mcp", facilitator: "https://fac.test/x", freeDryRun: false });
-    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"]]);
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"], ["ai_floor_redline_audit", "0.01", "10000"]]);
     for (const t of m.tools) { expect(t.description.length).toBeGreaterThan(10); expect(t.sampleArguments).toEqual({ sample: true }); }
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
@@ -210,6 +210,27 @@ describe("MCP worker", () => {
     expect(routerJson.hybrid_80_20.savings_usd).toBeGreaterThan(0);
     expect(routerJson.market_benchmark?.anonymized).toBe(true);
 
+    const auditUnpaid = await handle(new Request("https://w.test/api/ai-floor-redline-audit", { method: "POST", body: "{}" }), ENV);
+    expect(auditUnpaid.status).toBe(402);
+    expect(((await auditUnpaid.json()) as any).accepts[0].amount).toBe("10000");
+    const auditSample = await handle(new Request("https://w.test/api/ai-floor-redline-audit?sample=true", { method: "POST" }), ENV);
+    expect(auditSample.status).toBe(200);
+    const auditSampleJson = (await auditSample.json()) as { verdict: string; anonymized: boolean };
+    expect(auditSampleJson.verdict).toBe("REDLINE_HIGH_RISK");
+    expect(auditSampleJson.anonymized).toBe(true);
+    const auditPaid = await handle(new Request("https://w.test/api/ai-floor-redline-audit", {
+      method: "POST", headers: { "X-PAYMENT": payHeader, "content-type": "application/json" }, body: JSON.stringify({ sku: "chatgpt_plus", quoted_price_usd: 25 }),
+    }), ENV, f);
+    expect(auditPaid.status).toBe(200);
+    expect(auditPaid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(((await auditPaid.json()) as { verdict: string }).verdict).toBe("OVERPAYING");
+    const floorOp: any = spec.paths["/api/ai-floor-redline-audit"].post;
+    expect(floorOp.operationId).toBe("ai_floor_redline_audit");
+    expect(floorOp["x-payment-info"]).toEqual({ price: { mode: "fixed", currency: "USD", amount: "0.010000" }, protocols: [{ x402: {} }] });
+    expect(floorOp.requestBody.content["application/json"].schema.properties.sku.enum).toContain("ultra20x");
+    expect(floorOp.requestBody.content["application/json"].schema.examples).toBeTruthy();
+    expect(spec.info["x-guidance"]).toContain("/api/ai-floor-redline-audit");
+
     const sigEnv: Env = { ...ENV, SIGNALS_JSON: JSON.stringify({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "M1", side: "YES", edge: 0.1 }, { market: "M2", side: "NO", edge: 0.5 }] }) };
     const prev = await handle(new Request("https://w.test/api/poly-signals/preview"), sigEnv);
     expect(prev.status).toBe(200);
@@ -227,6 +248,8 @@ describe("MCP worker", () => {
     expect(llmsText).toContain("web_md_distill");
     expect(llmsText).toContain("x402_endpoint_audit");
     expect(llmsText).toContain("/api/x402-endpoint-audit");
+    expect(llmsText).toContain("ai_floor_redline_audit");
+    expect(llmsText).toContain("/api/ai-floor-redline-audit");
   });
 
   it("x402_endpoint_audit enforces $0.02 402 gate, serves offline sample, validates OpenAPI schema, self-audits to 100/A, and blocks SSRF", async () => {
@@ -333,6 +356,7 @@ describe("MCP worker", () => {
         web_md_distill: "0.01",
         llm_cost_router: "0.01",
         x402_endpoint_audit: "0.02",
+        ai_floor_redline_audit: "0.01",
       },
       free_dry_run: false,
     };
@@ -359,12 +383,18 @@ describe("MCP worker", () => {
     const html = await htmlRes.text();
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain("v0.4.0");
+    expect(html).toContain("7 Paid Tools");
     expect(html).toContain("x402_endpoint_audit");
+    expect(html).toContain("ai_floor_redline_audit");
+    expect(html).toContain('data-sample-route="/api/ai-floor-redline-audit"');
+    expect(html).toContain('data-probe-route="/api/ai-floor-redline-audit"');
+    expect(html.match(/<article class="card">/g)).toHaveLength(7);
     expect(html).toContain("ci_log_sieve");
     expect(html).toContain("?sample=true");
     expect(html).toContain("/api/poly-signals/preview");
     expect(html).toContain("mcpServers");
     expect(html).toContain("curl ");
+    expect(html).toContain("Glama MCP Connector");
     // Zero external CDN script/stylesheet links
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
@@ -374,5 +404,30 @@ describe("MCP worker", () => {
     expect(healthHtmlReq.status).toBe(200);
     expect(healthHtmlReq.headers.get("content-type")).toContain("application/json");
     expect(await healthHtmlReq.json()).toEqual(expectedJson);
+  });
+
+  it("MCP ai_floor_redline_audit: unpaid -> 402, sample free, paid settles, tools/list exposes input examples", async () => {
+    const unpaid = await handle(post(call("ai_floor_redline_audit", { sku: "ultra20x", quoted_price_usd: 49 })), ENV);
+    expect(unpaid.status).toBe(402);
+    expect(((await unpaid.json()) as any).accepts[0].amount).toBe("10000");
+    const mustNotFetch = (async () => { throw new Error("sample must not fetch"); }) as unknown as typeof fetch;
+    const free = await handle(post(call("ai_floor_redline_audit", { sample: true })), ENV, mustNotFetch);
+    expect(free.status).toBe(200);
+    const payload = JSON.parse(((await free.json()) as any).result.content[0].text);
+    expect(payload.verdict).toBe("REDLINE_HIGH_RISK");
+    expect(payload.anonymized).toBe(true);
+    const { f, calls } = facilitator(true);
+    const paid = await handle(post(call("ai_floor_redline_audit", { sku: "ultra20x", quoted_price_usd: 67, warranty_days: 30 }), { "PAYMENT-SIGNATURE": payHeader }), ENV, f);
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(calls.map((c) => c.split("/").pop())).toEqual(["verify", "settle"]);
+    const paidPayload = JSON.parse(((await paid.json()) as any).result.content[0].text);
+    expect(paidPayload.verdict).toBe("SAFE_LEGAL_FLOOR");
+    const l: any = await (await handle(post(rpc("tools/list", {}, 3)), ENV)).json();
+    const tool = l.result.tools.find((t: any) => t.name === "ai_floor_redline_audit");
+    expect(tool.inputSchema.properties.sku.enum).toContain("ultra20x");
+    expect(tool.inputSchema.properties.sku.examples).toBeTruthy();
+    expect(tool.inputSchema.properties.quoted_price_usd.examples).toBeTruthy();
+    expect(tool.inputSchema.properties.warranty_days.examples).toBeTruthy();
   });
 });
