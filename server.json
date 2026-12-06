@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xgbtxy/cf-x402-mcp",
-  "description": "Pay-per-call MCP tools (ci_log_sieve, repo_sec_triage, market_edge_feed, web_md_distill) via x402 USDC on Base.",
-  "version": "0.2.0",
+  "description": "x402 Base-USDC MCP tools: CI log sieve, security triage, market edge feed & web-to-Markdown.",
+  "version": "0.2.1",
   "repository": { "url": "https://github.com/xgbtxy/cf-x402-mcp", "source": "github" },
   "remotes": [
     { "type": "streamable-http", "url": "https://cf-x402-mcp.yan8925298.workers.dev/mcp" }
