@@ -121,6 +121,24 @@ export function discoveryManifest(env: Env, origin?: string) {
       endpoint: full(PAID_REST_ROUTES[name]),
       sampleArguments: { sample: true },
     })),
+    apifyMcpActors: {
+      apifyMcpGateway: "https://mcp.apify.com?tools=xgbtxy/agent-docs-distiller,xgbtxy/x402-endpoint-auditor",
+      x402PrepaidTokenEndpoint: "https://agi.apify.com/protocols/x402/prepaid-tokens",
+      actors: [
+        {
+          id: "xgbtxy/agent-docs-distiller",
+          standbyMcpUrl: "https://xgbtxy--agent-docs-distiller.apify.actor/mcp",
+          pricingModel: "PAY_PER_EVENT",
+          eventsUsd: { "actor-start": 0.002, "page-distilled": 0.005, "spec-discovered": 0.01 },
+        },
+        {
+          id: "xgbtxy/x402-endpoint-auditor",
+          standbyMcpUrl: "https://xgbtxy--x402-endpoint-auditor.apify.actor/mcp",
+          pricingModel: "PAY_PER_EVENT",
+          eventsUsd: { "actor-start": 0.002, "manifest-checked": 0.005, "endpoint-audited": 0.02 },
+        },
+      ],
+    },
   };
 }
 
@@ -386,6 +404,12 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
       "",
       "## REST Routes (POST)",
       ...Object.entries(API_ROUTES).map(([route, tool]) => `- \`POST ${route}\` -> \`${tool}\` ($${PRICES[tool]} USDC)`),
+      "",
+      "## Apify Store PPE & Standby MCP Actors (x402 Prepaid via agi.apify.com)",
+      "- Apify MCP Server Bundle: https://mcp.apify.com?tools=xgbtxy/agent-docs-distiller,xgbtxy/x402-endpoint-auditor",
+      "- Autonomous x402 Prepaid Token Mint: https://agi.apify.com/protocols/x402/prepaid-tokens?amount=1&currency=usd",
+      "- `xgbtxy/agent-docs-distiller` (Standby MCP: https://xgbtxy--agent-docs-distiller.apify.actor/mcp) — Multi-page docs/sitemap to LLM Markdown, structured tables, llms.txt & OpenAPI RAG bundler ($0.002 start + $0.005/page + $0.01/spec).",
+      "- `xgbtxy/x402-endpoint-auditor` (Standby MCP: https://xgbtxy--x402-endpoint-auditor.apify.actor/mcp) — Batch 1-50 URL x402 v2, ERC-8021 & Streamable HTTP MCP compliance auditor ($0.002 start + $0.005/manifest + $0.02/endpoint).",
       "",
       "Pass `{\"sample\": true}` in MCP `tools/call` or `?sample=true` on POST `/api/*` routes for free sample output.",
     ];
