@@ -1,6 +1,14 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildServer, isPaidTool, PRICES, runPaidTool, SERVICE_VERSION, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
 import { buildRequirements, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type X402Env } from "./x402.js";
+import {
+  BUILDER_CODE_EXTENSION_KEY,
+  buildBuilderCodeDiagnostics,
+  declareBuilderCodeExtension,
+  encodeSchema0DataSuffix,
+  encodeSchema2DataSuffix,
+  resolveBuilderCode,
+} from "./erc8021.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { prefersHtml, renderPlaygroundHtml } from "./playground.js";
 
@@ -69,6 +77,7 @@ export function discoveryManifest(env: Env, origin?: string) {
   const paidEntries = Object.entries(PAID_REST_ROUTES) as Array<[PaidTool, string]>;
   const resources = paidEntries.map(([, path]) => full(path));
   const paidEndpoints = Object.fromEntries(paidEntries.map(([name, path]) => [name, full(path)])) as Record<PaidTool, string>;
+  const builder = resolveBuilderCode(env.BASE_BUILDER_CODE);
 
   return {
     x402Version: 2,
@@ -79,6 +88,19 @@ export function discoveryManifest(env: Env, origin?: string) {
     mcpEndpoint: "/mcp",
     facilitator: (env.FACILITATOR_URL || "https://x402.org/facilitator").replace(/\/$/, ""),
     freeDryRun: isFreeDryRun(env),
+    ...(builder.configured && builder.code
+      ? {
+          extensions: {
+            [BUILDER_CODE_EXTENSION_KEY]: declareBuilderCodeExtension(builder.code),
+          },
+          builderCode: {
+            standard: "ERC-8021" as const,
+            code: builder.code,
+            dataSuffixSchema0: encodeSchema0DataSuffix([builder.code]),
+            dataSuffixSchema2: encodeSchema2DataSuffix({ a: builder.code }),
+          },
+        }
+      : {}),
     resources,
     endpoints: {
       free: {
@@ -293,9 +315,10 @@ async function gatePayment(request: Request, env: Env, tool: PaidTool, fetcher: 
 > {
   if (isFreeDryRun(env)) return { settle: null };
   const req = buildRequirements(env, PRICES[tool], request.url, `cf-x402-mcp tool ${tool}`);
-  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) return { blocked: paymentRequiredResponse(req) };
+  const builderCode = resolveBuilderCode(env.BASE_BUILDER_CODE).code;
+  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) return { blocked: paymentRequiredResponse(req, "payment required", builderCode) };
   const v = await verifyPayment(env, request.headers, req, fetcher);
-  if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error) };
+  if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error, builderCode) };
   return { settle: v.settle };
 }
 
@@ -375,8 +398,18 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
     });
   }
   if (url.pathname === "/" || url.pathname === "/health") {
+    const hasBuilderCode = typeof env.BASE_BUILDER_CODE === "string" && env.BASE_BUILDER_CODE.trim().length > 0;
     return Response.json(
-      { name: "cf-x402-mcp", version: SERVICE_VERSION, mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) },
+      {
+        name: "cf-x402-mcp",
+        version: SERVICE_VERSION,
+        mcp: "/mcp",
+        openapi: "/openapi.json",
+        preview: "/api/poly-signals/preview",
+        prices_usdc: PRICES,
+        free_dry_run: isFreeDryRun(env),
+        ...(hasBuilderCode ? { builder_code: buildBuilderCodeDiagnostics(env.BASE_BUILDER_CODE) } : {}),
+      },
       url.pathname === "/" ? { headers: { vary: "Accept" } } : undefined,
     );
   }

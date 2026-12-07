@@ -61,11 +61,15 @@ npx wrangler dev    # local
 npx wrangler deploy
 ```
 
-Config (`wrangler.jsonc` vars / `.env.example`): `PAY_TO` (public 0x address — ships with a placeholder; never put private keys anywhere), `NETWORK`, `FACILITATOR_URL` (default `https://x402.org/facilitator`; use a Base-mainnet-capable facilitator for production), `FREE_DRY_RUN`, `SIGNALS_URL` (https only) or `SIGNALS_JSON`.
+Config (`wrangler.jsonc` vars / `.env.example` / `.dev.vars.example`): `PAY_TO` (public 0x address — ships with a placeholder; never put private keys anywhere), `NETWORK`, `FACILITATOR_URL` (default `https://x402.org/facilitator`; use a Base-mainnet-capable facilitator for production), `FREE_DRY_RUN`, `SIGNALS_URL` (https only) or `SIGNALS_JSON`, and optional `BASE_BUILDER_CODE` (ERC-8021 / x402 `builder-code`, matches `^[a-z0-9_]{1,32}$`).
+
+### Base Builder Code (ERC-8021 / x402 `builder-code`)
+
+Supports optional on-chain attribution per [ERC-8021](https://eip.tools/eip/8021) and the official x402 v2 [`builder-code` extension](https://github.com/x402-foundation/x402/blob/main/specs/extensions/builder_code.md). When `BASE_BUILDER_CODE` is set (`npx wrangler secret put BASE_BUILDER_CODE`), HTTP `402` challenges (`PAYMENT-REQUIRED`) and `/.well-known/x402` advertise `extensions["builder-code"]`, `verifyPayment` enforces resource-server `extension_echo_mismatch` checks, and `/health` exposes deterministic ERC-8021 Schema 0 & Schema 2 (CBOR) `dataSuffix` hex values. When unset, responses remain 100% backward compatible.
 
 ## Layout
 
-`src/core/*` pure logic · `src/x402.ts` paywall · `src/tools.ts` MCP tools · `src/playground.ts` HTML playground & negotiation · `src/index.ts` Worker handler · `test/*` Vitest.
+`src/core/*` pure logic · `src/erc8021.ts` ERC-8021 Schema 0/2 & x402 `builder-code` · `src/x402.ts` paywall · `src/tools.ts` MCP tools · `src/playground.ts` HTML playground & negotiation · `src/index.ts` Worker handler · `test/*` Vitest.
 
 ## `/api/poly-signals` (P7 edge signals)
 

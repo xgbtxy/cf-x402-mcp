@@ -1,6 +1,13 @@
 // Minimal x402 (v2) resource-server paywall: 402 challenge + facilitator verify/settle.
 // Uses only fetch/btoa so it runs on Cloudflare Workers and Node.
 
+import {
+  BUILDER_CODE_EXTENSION_KEY,
+  declareBuilderCodeExtension,
+  resolveBuilderCode,
+  validateClientBuilderCodeEcho,
+} from "./erc8021.js";
+
 export const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const PLACEHOLDER_PAY_TO = "0x000000000000000000000000000000000000dEaD";
 
@@ -9,6 +16,7 @@ export interface X402Env {
   NETWORK?: string;
   FACILITATOR_URL?: string;
   FREE_DRY_RUN?: string;
+  BASE_BUILDER_CODE?: string;
 }
 
 export interface PaymentRequirements {
@@ -47,12 +55,20 @@ export function buildRequirements(env: X402Env, price: string, resource: string,
   };
 }
 
-export function paymentRequiredResponse(req: PaymentRequirements, error = "payment required"): Response {
+export function paymentRequiredResponse(
+  req: PaymentRequirements,
+  error = "payment required",
+  builderCode?: string,
+): Response {
+  const resolved = resolveBuilderCode(builderCode);
   const body = {
     x402Version: 2,
     error,
     resource: { url: req.resource, description: req.description, mimeType: "application/json" },
     accepts: [req],
+    ...(resolved.configured && resolved.code
+      ? { extensions: { [BUILDER_CODE_EXTENSION_KEY]: declareBuilderCodeExtension(resolved.code) } }
+      : {}),
   };
   return new Response(JSON.stringify(body), {
     status: 402,
@@ -80,6 +96,9 @@ export async function verifyPayment(
 ): Promise<VerifyResult> {
   const payload = readPaymentHeader(headers);
   if (!payload) return { ok: false, error: "missing or malformed payment header" };
+  const expectedBuilderCode = resolveBuilderCode(env.BASE_BUILDER_CODE).code;
+  const echoCheck = validateClientBuilderCodeEcho(payload, expectedBuilderCode);
+  if (!echoCheck.ok) return echoCheck;
   const base = (env.FACILITATOR_URL || "https://x402.org/facilitator").replace(/\/$/, "");
   const body = JSON.stringify({ x402Version: 2, paymentPayload: payload, paymentRequirements: req });
   try {
