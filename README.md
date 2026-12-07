@@ -3,7 +3,7 @@
 [![CI](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/xgbtxy/cf-x402-mcp/actions/workflows/ci.yml)
 [![x402scan](https://img.shields.io/badge/x402scan-listed-brightgreen)](https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec)
 [![xgbtxy/cf-x402-mcp MCP server](https://glama.ai/mcp/servers/xgbtxy/cf-x402-mcp/badges/score.svg)](https://glama.ai/mcp/servers/xgbtxy/cf-x402-mcp)
-[![Version](https://img.shields.io/badge/version-0.4.1-informational)](./package.json)
+[![Version](https://img.shields.io/badge/version-0.4.2-informational)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 Stateless Streamable-HTTP MCP server (`POST /mcp`) and REST API (`POST /api/*`) with 6 paid developer tools and an interactive browser Playground (`GET /` via `Accept: text/html`). Paid tool calls without payment get an HTTP `402` with a `PAYMENT-REQUIRED` header (x402 v2, scheme `exact`, USDC on Base `eip155:8453`). Payments are verified and settled through a configurable x402 facilitator.
@@ -33,7 +33,7 @@ MCP client config (`mcpServers`):
 
 > Note: `agents@0.35` ships only the x402 *client* (`agents/x402`); there is no server-side `withX402`/`paidTool`, so this project implements a small paywall in `src/x402.ts` (no extra deps) in front of the `@modelcontextprotocol/sdk` `WebStandardStreamableHTTPServerTransport`.
 
-## Tools & pricing (v0.4.1 — 6 paid tools + 1 free discovery tool)
+## Tools & pricing (v0.4.2 — 6 paid tools + 1 free discovery tool)
 
 | Tool | REST Route | Price (USDC) | Purpose |
 |---|---|---|---|

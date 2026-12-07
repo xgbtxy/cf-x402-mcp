@@ -33,10 +33,15 @@ export function normalizeSignals(data: unknown, source: SignalsFile["source"]): 
     d.stats && typeof d.stats === "object" && !Array.isArray(d.stats)
       ? (d.stats as Record<string, unknown>)
       : undefined;
-  const defaultStrategy =
-    typeof stats?.default_strategy === "string" && stats.default_strategy
-      ? stats.default_strategy
+  const wireDefaults =
+    d._d && typeof d._d === "object" && !Array.isArray(d._d)
+      ? (d._d as Record<string, unknown>)
       : undefined;
+  const pickStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const defaultStrategy = pickStr(stats?.default_strategy) || pickStr(wireDefaults?.strategy);
+  const defaultSide = pickStr(wireDefaults?.side);
+  const defaultDate = pickStr(wireDefaults?.date);
+  const defaultStatus = pickStr(wireDefaults?.status);
   const signals = arr
     .filter(
       (s): s is Signal =>
@@ -47,11 +52,14 @@ export function normalizeSignals(data: unknown, source: SignalsFile["source"]): 
         typeof (s as Signal).edge === "number" &&
         Number.isFinite((s as Signal).edge),
     )
-    .map((s) =>
-      defaultStrategy && (typeof s.strategy !== "string" || !s.strategy)
-        ? { ...s, strategy: defaultStrategy }
-        : s,
-    );
+    .map((s) => {
+      const patch: Record<string, unknown> = {};
+      if (defaultSide && !pickStr(s.side)) patch.side = defaultSide;
+      if (defaultDate && !pickStr(s.date)) patch.date = defaultDate;
+      if (defaultStatus && !pickStr(s.status)) patch.status = defaultStatus;
+      if (defaultStrategy && !pickStr(s.strategy)) patch.strategy = defaultStrategy;
+      return Object.keys(patch).length > 0 ? ({ ...s, ...patch } as Signal) : s;
+    });
   const latestTs = signals.map((s) => (typeof s.ts === "string" ? s.ts : "")).filter(Boolean).sort().pop();
   return {
     generated_at: typeof d.generated_at === "string" ? d.generated_at : (latestTs || new Date(0).toISOString()),

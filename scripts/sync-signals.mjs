@@ -14,12 +14,17 @@ export function escapeAsciiJson(o) {
 }
 
 /**
- * Deterministic stats compactor: retains high-value calibration, EV, lag, and METAR
- * summary metrics while stripping verbose zero-value bands, Chinese notes, and duplicate
- * nested strategy tables so Cloudflare Workers' 4,800 B secret cap fits 20+ signals.
+ * Deterministic stats compactor: retains high-value calibration, EV, settled performance,
+ * lag, and METAR summary metrics (merging top-level P7 fields when omitted from nested stats)
+ * while stripping verbose zero-value bands, closest-arb tables, Chinese notes, and duplicate
+ * nested strategy/cohort tables so Cloudflare Workers' 4,800 B secret cap fits 20+ signals.
  */
-export function compactStats(stats) {
-  if (!isPlainObject(stats)) return undefined;
+export function compactStats(stats, root = undefined) {
+  const hasStats = isPlainObject(stats);
+  const hasRoot = isPlainObject(root);
+  if (!hasStats && !hasRoot) return undefined;
+  const s = hasStats ? stats : {};
+  const r = hasRoot ? root : {};
   const out = {};
 
   for (const k of [
@@ -32,19 +37,30 @@ export function compactStats(stats) {
     "paper",
     "gate_need_markets",
   ]) {
-    if (stats[k] !== undefined) out[k] = stats[k];
+    if (s[k] !== undefined) out[k] = s[k];
   }
 
   // Keep settled-performance metrics automatically once populated (0 B overhead while null/0).
   for (const k of ["roi", "brier_model", "brier_market"]) {
-    if (stats[k] !== undefined && stats[k] !== null) out[k] = stats[k];
+    if (s[k] !== undefined && s[k] !== null) out[k] = s[k];
   }
-  for (const k of ["max_drawdown_usd", "track2_arb_count"]) {
-    if (isFiniteNum(stats[k]) && stats[k] > 0) out[k] = stats[k];
+  for (const k of ["max_drawdown_usd", "settled_events", "gate_progress_events"]) {
+    if (isFiniteNum(s[k]) && s[k] > 0) out[k] = s[k];
+  }
+  for (const k of ["track2_arb_count", "track2b_arb_count"]) {
+    const val = isFiniteNum(s[k]) ? s[k] : r[k];
+    if (isFiniteNum(val) && val > 0) out[k] = val;
   }
 
-  if (isPlainObject(stats.calibration_status)) {
-    const cs = stats.calibration_status;
+  const mergeSub = (key) => {
+    const top = isPlainObject(r[key]) ? r[key] : undefined;
+    const nested = isPlainObject(s[key]) ? s[key] : undefined;
+    if (!top && !nested) return undefined;
+    return { ...(top || {}), ...(nested || {}) };
+  };
+
+  const cs = mergeSub("calibration_status");
+  if (cs) {
     const compactCs = {};
     for (const k of ["loaded", "mode", "bridge_verified", "default_sigma_c", "brier_model_test", "brier_market_test"]) {
       if (cs[k] !== undefined) compactCs[k] = cs[k];
@@ -52,8 +68,8 @@ export function compactStats(stats) {
     if (Object.keys(compactCs).length > 0) out.calibration_status = compactCs;
   }
 
-  if (isPlainObject(stats.track3_lag_stats)) {
-    const ls = stats.track3_lag_stats;
+  const ls = mergeSub("track3_lag_stats");
+  if (ls) {
     const compactLs = {};
     for (const k of ["converged_samples", "lag_min_median", "lag_hr_median", "pending_converged_open"]) {
       if (ls[k] !== undefined) compactLs[k] = ls[k];
@@ -61,8 +77,8 @@ export function compactStats(stats) {
     if (Object.keys(compactLs).length > 0) out.track3_lag_stats = compactLs;
   }
 
-  if (isPlainObject(stats.track3_metar_summary)) {
-    const ms = stats.track3_metar_summary;
+  const ms = mergeSub("track3_metar_summary");
+  if (ms) {
     const compactMs = {};
     for (const k of [
       "ts",
@@ -89,20 +105,37 @@ export function compactStats(stats) {
     if (Object.keys(compactMs).length > 0) out.track3_metar_summary = compactMs;
   }
 
+  // Keep active arb summaries only when opp_count > 0 (strips multi-KB closest/overround lists).
+  for (const key of ["track2_arb_summary", "track2b_mono_summary"]) {
+    const arb = mergeSub(key);
+    if (arb && isFiniteNum(arb.opp_count) && arb.opp_count > 0) {
+      const compactArb = {};
+      for (const k of ["markets_scanned", "events_scanned", "opp_count", "total_profit_usd"]) {
+        if (arb[k] !== undefined) compactArb[k] = arb[k];
+      }
+      if (arb.opp_count > 1 && isFiniteNum(arb.best_profit_usd) && arb.best_profit_usd > 0) {
+        compactArb.best_profit_usd = arb.best_profit_usd;
+      }
+      if (Object.keys(compactArb).length > 0) out[key] = compactArb;
+    }
+  }
+
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
  * Clean deterministic serialization of a single signal row: keeps all core pricing,
- * edge, and filter fields while omitting zero slippage and redundant derived fields.
+ * edge, status, and filter fields while omitting zero slippage and deduplicating repeated defaults.
  */
-export function compactSignal(signal, defaultStrategy) {
+export function compactSignal(signal, defaultStrategy, defaults = undefined) {
   if (!isPlainObject(signal) || typeof signal.market !== "string" || !isFiniteNum(signal.edge)) {
     return null;
   }
+  const d = isPlainObject(defaults) ? defaults : {};
   const out = { market: signal.market };
-  if (typeof signal.date === "string" && signal.date) out.date = signal.date;
-  if (typeof signal.side === "string" && signal.side) out.side = signal.side;
+  if (typeof signal.date === "string" && signal.date && signal.date !== d.date) out.date = signal.date;
+  if (typeof signal.side === "string" && signal.side && signal.side !== d.side) out.side = signal.side;
+  if (typeof signal.status === "string" && signal.status && signal.status !== d.status) out.status = signal.status;
   if (typeof signal.strategy === "string" && signal.strategy && signal.strategy !== defaultStrategy) {
     out.strategy = signal.strategy;
   }
@@ -115,15 +148,15 @@ export function compactSignal(signal, defaultStrategy) {
   return out;
 }
 
-function detectDefaultStrategy(signals) {
+function detectDominantValue(signals, key, minCount = 2) {
   const counts = new Map();
   for (const s of signals) {
-    if (typeof s.strategy === "string" && s.strategy) {
-      counts.set(s.strategy, (counts.get(s.strategy) || 0) + 1);
+    if (typeof s[key] === "string" && s[key]) {
+      counts.set(s[key], (counts.get(s[key]) || 0) + 1);
     }
   }
   let best = undefined;
-  let bestCount = 1;
+  let bestCount = minCount - 1;
   for (const [k, n] of counts.entries()) {
     if (n > bestCount || (n === bestCount && best && k < best)) {
       best = k;
@@ -143,7 +176,14 @@ export function buildSignalsPayload(obj, maxBytes = MAX_SECRET_BYTES) {
       a.market.localeCompare(b.market),
   );
 
-  const defaultStrategy = detectDefaultStrategy(sorted);
+  const defaultStrategy = detectDominantValue(sorted, "strategy", 2);
+  const wireDefaults = {};
+  for (const key of ["side", "date", "status"]) {
+    const dom = detectDominantValue(sorted, key, 3);
+    if (dom) wireDefaults[key] = dom;
+  }
+  let activeDefaults = Object.keys(wireDefaults).length > 0 ? wireDefaults : undefined;
+
   const latestTs = sorted.map((s) => (typeof s.ts === "string" ? s.ts : "")).filter(Boolean).sort().pop();
   const generatedAt =
     (typeof obj?.generated_at === "string" && obj.generated_at) ||
@@ -151,7 +191,7 @@ export function buildSignalsPayload(obj, maxBytes = MAX_SECRET_BYTES) {
     latestTs ||
     null;
 
-  const baseStats = compactStats(obj?.stats);
+  const baseStats = compactStats(obj?.stats, obj);
   let activeStats =
     baseStats || defaultStrategy
       ? { ...(baseStats || {}), ...(defaultStrategy ? { default_strategy: defaultStrategy } : {}) }
@@ -163,6 +203,7 @@ export function buildSignalsPayload(obj, maxBytes = MAX_SECRET_BYTES) {
     const env = { generated_at: generatedAt };
     if (activeDisclaimer) env.disclaimer = activeDisclaimer;
     if (activeStats) env.stats = activeStats;
+    if (activeDefaults) env._d = activeDefaults;
     env.signals = signals;
     return env;
   };
@@ -170,11 +211,21 @@ export function buildSignalsPayload(obj, maxBytes = MAX_SECRET_BYTES) {
   const envelopeBytes = (signals) => Buffer.byteLength(escapeAsciiJson(makeEnvelope(signals)), "utf8");
 
   if (envelopeBytes([]) > maxBytes && activeStats) {
-    const { calibration_status: _cs, track3_lag_stats: _ls, track3_metar_summary: _ms, ...scalars } = activeStats;
+    const {
+      calibration_status: _cs,
+      track3_lag_stats: _ls,
+      track3_metar_summary: _ms,
+      track2_arb_summary: _t2,
+      track2b_mono_summary: _t2b,
+      ...scalars
+    } = activeStats;
     activeStats = Object.keys(scalars).length > 0 ? scalars : undefined;
   }
   if (envelopeBytes([]) > maxBytes && activeDisclaimer) {
     activeDisclaimer = undefined;
+  }
+  if (envelopeBytes([]) > maxBytes && activeDefaults) {
+    activeDefaults = undefined;
   }
   if (envelopeBytes([]) > maxBytes && activeStats) {
     activeStats = defaultStrategy ? { default_strategy: defaultStrategy } : undefined;
@@ -188,7 +239,7 @@ export function buildSignalsPayload(obj, maxBytes = MAX_SECRET_BYTES) {
 
   const kept = [];
   for (const s of sorted) {
-    const compacted = compactSignal(s, rowDefaultStrategy);
+    const compacted = compactSignal(s, rowDefaultStrategy, activeDefaults);
     if (!compacted) continue;
     kept.push(compacted);
     if (envelopeBytes(kept) > maxBytes) {

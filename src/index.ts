@@ -376,7 +376,7 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   }
   if (url.pathname === "/" || url.pathname === "/health") {
     return Response.json(
-      { name: "cf-x402-mcp", mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) },
+      { name: "cf-x402-mcp", version: SERVICE_VERSION, mcp: "/mcp", openapi: "/openapi.json", preview: "/api/poly-signals/preview", prices_usdc: PRICES, free_dry_run: isFreeDryRun(env) },
       url.pathname === "/" ? { headers: { vary: "Accept" } } : undefined,
     );
   }

@@ -24,9 +24,13 @@ function facilitator(valid: boolean) {
 const ENV: Env = { PAY_TO: "0x" + "2".repeat(40) };
 
 describe("MCP worker", () => {
-  it("health lists prices", async () => {
+  it("health lists prices and version", async () => {
     const r = await handle(new Request("https://w.test/health"), ENV);
-    expect((await r.json()) as any).toMatchObject({ prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02" } });
+    expect((await r.json()) as any).toMatchObject({
+      name: "cf-x402-mcp",
+      version: SERVICE_VERSION,
+      prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02" },
+    });
   });
   it("404 and 405 paths", async () => {
     expect((await handle(new Request("https://w.test/x"), ENV)).status).toBe(404);
@@ -36,15 +40,15 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 6 paid tools + sample_tools with annotations (v0.4.1)", async () => {
-    expect(pkg.version).toBe("0.4.1");
-    expect(serverManifest.version).toBe("0.4.1");
+  it("initialize and tools/list are free and expose 6 paid tools + sample_tools with annotations (v0.4.2)", async () => {
+    expect(pkg.version).toBe("0.4.2");
+    expect(serverManifest.version).toBe("0.4.2");
     expect(serverManifest.description.length).toBeLessThanOrEqual(100);
-    expect(SERVICE_VERSION).toBe("0.4.1");
+    expect(SERVICE_VERSION).toBe("0.4.2");
     const i = await handle(post(rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })), ENV);
     expect(i.status).toBe(200);
     const initJson: any = await i.json();
-    expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.1" });
+    expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.2" });
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
     const paidNames = ["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "web_md_distill", "x402_endpoint_audit"];
@@ -445,7 +449,7 @@ describe("MCP worker", () => {
     const llms = await handle(new Request("https://w.test/llms.txt"), ENV);
     expect(llms.status).toBe(200);
     const llmsText = await llms.text();
-    expect(llmsText).toContain("0.4.1");
+    expect(llmsText).toContain("0.4.2");
     expect(llmsText).toContain("/mcp");
     expect(llmsText).toContain("web_md_distill");
     expect(llmsText).toContain("x402_endpoint_audit");
@@ -454,7 +458,7 @@ describe("MCP worker", () => {
 
   it("x402_endpoint_audit enforces $0.02 402 gate, serves offline sample, validates OpenAPI schema, self-audits to 100/A, and blocks SSRF", async () => {
     const spec: any = await (await handle(new Request("https://w.test/openapi.json"), ENV)).json();
-    expect(spec.info.version).toBe("0.4.1");
+    expect(spec.info.version).toBe("0.4.2");
     expect(spec.info["x-guidance"]).toContain("/api/x402-endpoint-audit");
     const auditOp = spec.paths["/api/x402-endpoint-audit"].post;
     expect(auditOp.operationId).toBe("x402_endpoint_audit");
@@ -562,6 +566,7 @@ describe("MCP worker", () => {
   it("GET / negotiates Interactive HTML Playground vs backward-compatible JSON, while GET /health always returns JSON", async () => {
     const expectedJson = {
       name: "cf-x402-mcp",
+      version: "0.4.2",
       mcp: "/mcp",
       openapi: "/openapi.json",
       preview: "/api/poly-signals/preview",
@@ -597,7 +602,7 @@ describe("MCP worker", () => {
     expect(htmlRes.headers.get("vary")).toContain("Accept");
     const html = await htmlRes.text();
     expect(html).toContain("<!DOCTYPE html>");
-    expect(html).toContain("v0.4.1");
+    expect(html).toContain("v0.4.2");
     expect(html).toContain("x402_endpoint_audit");
     expect(html).toContain("ci_log_sieve");
     expect(html).toContain("?sample=true");

@@ -7,7 +7,7 @@ import { distillTarget } from "./core/webDistill.js";
 import { routeLlmCost } from "./core/llmCostRouter.js";
 import { auditX402Endpoint, auditX402Sample } from "./core/x402Audit.js";
 
-export const SERVICE_VERSION = "0.4.1";
+export const SERVICE_VERSION = "0.4.2";
 
 export const PRICES = {
   ci_log_sieve: "0.01",
