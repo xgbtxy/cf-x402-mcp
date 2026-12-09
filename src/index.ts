@@ -1,6 +1,8 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildServer, isPaidTool, PRICES, runPaidTool, SERVICE_VERSION, TOOL_DESCRIPTIONS, type PaidTool } from "./tools.js";
-import { buildRequirements, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type X402Env } from "./x402.js";
+import { buildRequirements, encodeUtf8Base64, isFreeDryRun, usdToAtomic, USDC_BASE, PLACEHOLDER_PAY_TO, isValidAddress, paymentRequiredResponse, verifyPayment, type PaymentRequirements, type ResourceServiceMetadata, type SettleOutcome, type X402Env } from "./x402.js";
+import { BAZAAR_EXTENSION_KEY, buildResourceServiceMetadata, declareBazaarExtension } from "./bazaar.js";
+import { API_SCHEMAS } from "./schemas.js";
 import {
   BUILDER_CODE_EXTENSION_KEY,
   buildBuilderCodeDiagnostics,
@@ -142,151 +144,6 @@ export function discoveryManifest(env: Env, origin?: string) {
   };
 }
 
-const API_SCHEMAS: Record<PaidTool, { req: unknown; res: unknown }> = {
-  ci_log_sieve: {
-    req: {
-      type: "object",
-      properties: {
-        log: { type: "string", minLength: 1, description: "Raw CI, GitHub Actions, or build log text to compress" },
-        max_errors: { type: "integer", minimum: 1, maximum: 50, description: "Max distinct errors to return" },
-      },
-      required: ["log"],
-    },
-    res: {
-      type: "object",
-      properties: {
-        total_lines: { type: "integer" },
-        kept_lines: { type: "integer" },
-        root_cause: { type: ["string", "null"] },
-        errors: { type: "array", items: { type: "object" } },
-        remediation: { type: "array", items: { type: "string" } },
-      },
-      required: ["total_lines", "root_cause", "errors"],
-    },
-  },
-  repo_sec_triage: {
-    req: {
-      type: "object",
-      properties: {
-        code: { type: "string", minLength: 1, description: "Source code, diff, or manifest snippet to triage" },
-      },
-      required: ["code"],
-    },
-    res: {
-      type: "object",
-      properties: {
-        total_findings: { type: "integer", minimum: 0 },
-        by_severity: {
-          type: "object",
-          properties: {
-            critical: { type: "integer", minimum: 0 },
-            high: { type: "integer", minimum: 0 },
-            medium: { type: "integer", minimum: 0 },
-            low: { type: "integer", minimum: 0 },
-          },
-          required: ["critical", "high", "medium", "low"],
-        },
-        findings: { type: "array", items: { type: "object" } },
-        verdict: { type: "string", enum: ["block", "review", "pass"] },
-      },
-      required: ["total_findings", "by_severity", "findings", "verdict"],
-    },
-  },
-  market_edge_feed: {
-    req: {
-      type: "object",
-      properties: {
-        min_edge: { type: "number", minimum: 0, maximum: 1, description: "Minimum estimated edge threshold (0..1)" },
-        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max signals to return" },
-        side: { type: "string", description: "Optional side filter, e.g. YES or NO (case-insensitive)" },
-        city: { type: "string", minLength: 1, description: "Optional case-insensitive substring match on market name" },
-        date: { type: "string", description: "Optional exact match on signal date (e.g. 2026-12-06)" },
-      },
-    },
-    res: {
-      type: "object",
-      properties: {
-        generated_at: { type: "string" },
-        source: { type: "string" },
-        signals: { type: "array", items: { type: "object" } },
-      },
-      required: ["generated_at", "signals"],
-    },
-  },
-  web_md_distill: {
-    req: {
-      type: "object",
-      properties: {
-        url: { type: "string", format: "uri", maxLength: 2048, description: "Public HTTPS URL to fetch and distill" },
-        html: { type: "string", description: "Raw HTML string to distill (alternative to url)" },
-        max_chars: { type: "integer", minimum: 500, maximum: 32000, description: "Max Markdown characters to return" },
-      },
-    },
-    res: {
-      type: "object",
-      properties: {
-        title: { type: "string" },
-        markdown: { type: "string" },
-        estimated_tokens: { type: "integer" },
-        headings: { type: "array", items: { type: "object" } },
-        links: { type: "array", items: { type: "object" } },
-      },
-      required: ["markdown", "estimated_tokens"],
-    },
-  },
-  llm_cost_router: {
-    req: {
-      type: "object",
-      properties: {
-        input_tokens_m: { type: "number", minimum: 0.1, maximum: 100000, description: "Monthly input volume in millions of tokens (default 50)" },
-        output_tokens_m: { type: "number", minimum: 0, maximum: 50000, description: "Monthly output volume in millions of tokens (default 10)" },
-        cache_hit_pct: { type: "number", minimum: 0, maximum: 95, description: "Prompt cache hit rate percentage (default 40)" },
-        compression_pct: { type: "number", minimum: 0, maximum: 90, description: "Context compression percentage before API call (default 50)" },
-        use_batch: { type: "boolean", description: "Apply official Batch API -50% discount where supported" },
-        capability: { type: "string", enum: ["all", "coding", "reasoning", "general", "tool_use", "long_context"], description: "Filter capability: all, coding, reasoning, general, tool_use, long_context" },
-        provider: { type: "string", description: "Optional provider filter: OpenAI, Anthropic, Google, DeepSeek, xAI, Groq, OpenRouter" },
-        limit: { type: "integer", minimum: 1, maximum: 12, description: "Max ranked models to return (default 5)" },
-        include_free_credits: { type: "boolean", description: "Include 5 official white-hat free-credits/off-peak programs (default true)" },
-        include_market_benchmark: { type: "boolean", description: "Include anonymized AI channel floor-price & anti-scam cutoff benchmark" },
-      },
-    },
-    res: {
-      type: "object",
-      properties: {
-        schema_version: { type: "string" },
-        snapshot_date: { type: "string" },
-        ranked_models: { type: "array", items: { type: "object" } },
-        hybrid_80_20: { type: "object" },
-        free_credits_matches: { type: "array", items: { type: "object" } },
-      },
-      required: ["ranked_models", "hybrid_80_20"],
-    },
-  },
-  x402_endpoint_audit: {
-    req: {
-      type: "object",
-      properties: {
-        url: { type: "string", format: "uri", maxLength: 2048, description: "Public HTTPS origin or endpoint URL of the x402 server to audit" },
-        paid_path: { type: "string", minLength: 1, maxLength: 256, description: "Optional paid route path (e.g. /api/ci-log-sieve) to probe for HTTP 402 challenge and CORS headers" },
-      },
-      required: ["url"],
-    },
-    res: {
-      type: "object",
-      properties: {
-        url: { type: "string" },
-        score: { type: "integer", minimum: 0, maximum: 100 },
-        grade: { type: "string", enum: ["A", "B", "C", "D", "F"] },
-        x402_version: { type: ["integer", "null"], description: "Detected x402 protocol version when present" },
-        checks: { type: "array", items: { type: "object" } },
-        issues: { type: "array", items: { type: "object" } },
-        recommendations: { type: "array", items: { type: "string" } },
-      },
-      required: ["url", "score", "grade", "checks", "issues", "recommendations"],
-    },
-  },
-};
-
 export function openApiSpec(origin: string, env: Env) {
   const paths: Record<string, unknown> = {};
   for (const [path, tool] of Object.entries(API_ROUTES)) {
@@ -328,16 +185,32 @@ export function openApiSpec(origin: string, env: Env) {
   };
 }
 
-async function gatePayment(request: Request, env: Env, tool: PaidTool, fetcher: typeof fetch): Promise<
-  { blocked: Response } | { settle: (() => Promise<Record<string, unknown> | null>) | null }
-> {
-  if (isFreeDryRun(env)) return { settle: null };
+interface PendingSettlement {
+  run: () => Promise<SettleOutcome>;
+  req: PaymentRequirements;
+  builderCode?: string;
+  extraExtensions?: Record<string, unknown>;
+  resourceMetadata?: ResourceServiceMetadata;
+}
+
+async function gatePayment(
+  request: Request,
+  env: Env,
+  tool: PaidTool,
+  fetcher: typeof fetch,
+  transport: "http" | "mcp",
+): Promise<{ blocked: Response } | { settlement: PendingSettlement | null }> {
+  if (isFreeDryRun(env)) return { settlement: null };
   const req = buildRequirements(env, PRICES[tool], request.url, `cf-x402-mcp tool ${tool}`);
   const builderCode = resolveBuilderCode(env.BASE_BUILDER_CODE).code;
-  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) return { blocked: paymentRequiredResponse(req, "payment required", builderCode) };
+  const bazaar = { [BAZAAR_EXTENSION_KEY]: declareBazaarExtension(tool, transport) };
+  const resourceMeta = buildResourceServiceMetadata(request.url);
+  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) {
+    return { blocked: paymentRequiredResponse(req, "payment required", builderCode, bazaar, resourceMeta) };
+  }
   const v = await verifyPayment(env, request.headers, req, fetcher);
-  if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error, builderCode) };
-  return { settle: v.settle };
+  if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error, builderCode, bazaar, resourceMeta) };
+  return { settlement: { run: v.settle, req, builderCode, extraExtensions: bazaar, resourceMetadata: resourceMeta } };
 }
 
 async function mcpResponseSucceeded(res: Response): Promise<boolean> {
@@ -363,12 +236,20 @@ async function mcpResponseSucceeded(res: Response): Promise<boolean> {
   }
 }
 
-async function attachSettlement(res: Response, settle: (() => Promise<Record<string, unknown> | null>) | null): Promise<Response> {
-  if (!settle) return res;
-  const r = await settle();
-  if (!r) return res;
+async function attachSettlement(res: Response, settlement: PendingSettlement | null): Promise<Response> {
+  if (!settlement) return res;
+  const settled = await settlement.run();
+  if (!settled.ok) {
+    return paymentRequiredResponse(
+      settlement.req,
+      settled.error,
+      settlement.builderCode,
+      settlement.extraExtensions,
+      settlement.resourceMetadata,
+    );
+  }
   const h = new Headers(res.headers);
-  h.set("PAYMENT-RESPONSE", btoa(JSON.stringify(r)));
+  h.set("PAYMENT-RESPONSE", encodeUtf8Base64(JSON.stringify(settled.receipt)));
   return new Response(res.body, { status: res.status, headers: h });
 }
 
@@ -452,11 +333,11 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   if (apiTool) {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "POST, OPTIONS" } });
     const sampleQuery = url.searchParams.get("sample") === "true";
-    let settle: (() => Promise<Record<string, unknown> | null>) | null = null;
+    let settlement: PendingSettlement | null = null;
     if (!sampleQuery) {
-      const gate = await gatePayment(request, env, apiTool, fetcher);
+      const gate = await gatePayment(request, env, apiTool, fetcher, "http");
       if ("blocked" in gate) return gate.blocked;
-      settle = gate.settle;
+      settlement = gate.settlement;
     }
     let body: Record<string, unknown> = {};
     try { const raw = await request.text(); if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>; } catch {
@@ -468,7 +349,10 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
     } catch (err) {
       return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400 });
     }
-    return attachSettlement(Response.json(out), settle);
+    if (out && typeof out === "object" && "error" in out && (out as { error?: unknown }).error) {
+      return Response.json(out, { status: 400 });
+    }
+    return attachSettlement(Response.json(out), settlement);
   }
 
   if (url.pathname !== "/mcp") return new Response("not found", { status: 404 });
@@ -479,10 +363,10 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
     return Response.json({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null }, { status: 400 });
   }
 
-  let settle: (() => Promise<Record<string, unknown> | null>) | null = null;
+  let settlement: PendingSettlement | null = null;
   const tool = paidToolOf(parsed);
   if (tool) {
-    const gate = await gatePayment(request, env, tool, fetcher);
+    const gate = await gatePayment(request, env, tool, fetcher, "mcp");
     if ("blocked" in gate) return gate.blocked;
     if (Array.isArray(parsed) && parsed.length > 1) {
       return Response.json(
@@ -494,14 +378,14 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
         { status: 400 },
       );
     }
-    settle = gate.settle;
+    settlement = gate.settlement;
   }
 
   const server = buildServer(env, fetcher);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   const res = await transport.handleRequest(request);
-  const shouldSettle = settle && (await mcpResponseSucceeded(res)) ? settle : null;
+  const shouldSettle = settlement && (await mcpResponseSucceeded(res)) ? settlement : null;
   return attachSettlement(res, shouldSettle);
 }
 

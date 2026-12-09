@@ -649,4 +649,42 @@ describe("MCP worker", () => {
     expect(called.some((u) => u.endsWith("/settle"))).toBe(false);
     expect(called.some((u) => u.includes("169.254.169.254"))).toBe(false);
   });
+
+  it("fails closed with 402 on REST and MCP if facilitator /settle fails", async () => {
+    const settleFailFac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      return Response.json({ success: false, errorReason: "insufficient_balance" });
+    }) as unknown as typeof fetch;
+
+    const restRes = await handle(
+      new Request("https://w.test/api/ci-log-sieve", {
+        method: "POST",
+        headers: { "PAYMENT-SIGNATURE": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ log: "error TS2304: x" }),
+      }),
+      ENV,
+      settleFailFac,
+    );
+    expect(restRes.status).toBe(402);
+    expect(restRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(restRes.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    expect(((await restRes.json()) as any).error).toBe("insufficient_balance");
+
+    const settle502Fac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      return new Response("bad gateway", { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const mcpRes = await handle(
+      post(call("ci_log_sieve", { log: "error TS2304: x" }), { "PAYMENT-SIGNATURE": payHeader }),
+      ENV,
+      settle502Fac,
+    );
+    expect(mcpRes.status).toBe(402);
+    expect(mcpRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(mcpRes.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    expect(((await mcpRes.json()) as any).error).toContain("HTTP 502");
+  });
 });
