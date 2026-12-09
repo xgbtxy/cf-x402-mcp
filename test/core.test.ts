@@ -5,6 +5,7 @@ import { loadSignals, queryEdge, normalizeSignals, DEMO_SIGNALS } from "../src/c
 import { assertSafePublicHttpsUrl, distillHtmlToMarkdown, distillTarget } from "../src/core/webDistill";
 import { routeLlmCost, OFFICIAL_MODELS, FREE_CREDITS_PROGRAMS } from "../src/core/llmCostRouter";
 import { assertSafeAuditUrl, auditX402Endpoint, auditX402Sample } from "../src/core/x402Audit";
+import { auditAiFloorRedline, SKU_IDS, SKU_PROFILES, COMPLIANCE_CHECKLIST } from "../src/core/aiFloorRedlineAudit";
 import { usdToAtomic, buildRequirements, isValidAddress, PLACEHOLDER_PAY_TO } from "../src/x402";
 
 const LOG = [
@@ -421,6 +422,86 @@ describe("x402Audit", () => {
     expect(a.checks).toHaveLength(4);
     expect(Array.isArray(a.issues)).toBe(true);
     expect(Array.isArray(a.recommendations)).toBe(true);
+  });
+});
+
+describe("aiFloorRedlineAudit", () => {
+  const verdictOf = (sku: string, q: number, w?: number) => (auditAiFloorRedline({ sku, quoted_price_usd: q, warranty_days: w }) as { verdict?: string }).verdict;
+
+  it("covers 6 SKUs with 949/123/759 baseline, 6-item checklist and disclaimer when sku=all", () => {
+    expect(SKU_IDS).toHaveLength(6);
+    const r = auditAiFloorRedline({});
+    expect(r.audits.map((a) => a.sku)).toEqual(["ultra20x", "claude_api", "gemini_pro", "chatgpt_plus", "veo_flow", "cursor_codex"]);
+    expect(r.baseline).toMatchObject({ audited_listings: 949, direct_supply_sources: 123, price_points: 759, snapshot_date: "2026-12-06" });
+    expect(r.compliance_checklist).toHaveLength(6);
+    expect(COMPLIANCE_CHECKLIST).toHaveLength(6);
+    expect(r.disclaimer).toMatch(/0 account buying\/selling/);
+    expect(SKU_PROFILES.ultra20x.official_usd).toEqual({ low: 199.99, high: 249.99 });
+    expect(SKU_PROFILES.ultra20x.floor_usd).toEqual({ low: 66.65, high: 67.96 });
+    expect(SKU_PROFILES.chatgpt_plus.floor_usd).toEqual({ low: 3.15, high: 7.0 });
+    expect(SKU_PROFILES.veo_flow.floor_usd).toEqual({ low: 4.43, high: 5.0 });
+    expect(SKU_PROFILES.gemini_pro.tiers.map((t) => [t.low, t.high])).toEqual([[0.85, 1.42], [0.3, 1.37]]);
+  });
+
+  it("ultra20x: legal floor, fair, redline <$55 and exploit <=$3 without warranty", () => {
+    expect(verdictOf("ultra20x", 67, 30)).toBe("SAFE_LEGAL_FLOOR");
+    expect(verdictOf("ultra20x", 90, 30)).toBe("FAIR_MARKET");
+    expect(verdictOf("ultra20x", 54.99, 30)).toBe("REDLINE_HIGH_RISK");
+    expect(verdictOf("ultra20x", 49, 30)).toBe("REDLINE_HIGH_RISK");
+    expect(verdictOf("ultra20x", 3)).toBe("EXPLOIT_ROLLBACK_RISK");
+    expect(verdictOf("ultra20x", 3, 0)).toBe("EXPLOIT_ROLLBACK_RISK");
+    expect(verdictOf("ultra20x", 3, 30)).toBe("REDLINE_HIGH_RISK");
+    expect(verdictOf("ultra20x", 200, 30)).toBe("OVERPAYING");
+  });
+
+  it("detects overpaying and abnormal-low quotes on the other SKUs", () => {
+    expect(verdictOf("chatgpt_plus", 5)).toBe("SAFE_LEGAL_FLOOR");
+    expect(verdictOf("chatgpt_plus", 9)).toBe("FAIR_MARKET");
+    expect(verdictOf("chatgpt_plus", 20)).toBe("OVERPAYING");
+    expect(verdictOf("claude_api", 0.98)).toBe("REDLINE_HIGH_RISK");
+    expect(verdictOf("claude_api", 1.4)).toBe("SAFE_LEGAL_FLOOR");
+    expect(verdictOf("claude_api", 60)).toBe("OVERPAYING");
+    expect(verdictOf("gemini_pro", 1.0)).toBe("SAFE_LEGAL_FLOOR");
+    expect(verdictOf("gemini_pro", 50)).toBe("OVERPAYING");
+    expect(verdictOf("veo_flow", 4.5)).toBe("SAFE_LEGAL_FLOOR");
+    expect(verdictOf("veo_flow", 45)).toBe("FAIR_MARKET");
+    expect(verdictOf("veo_flow", 100)).toBe("OVERPAYING");
+    expect(verdictOf("cursor_codex", 7.83)).toBe("FAIR_MARKET");
+    expect(verdictOf("cursor_codex", 0.1)).toBe("REDLINE_HIGH_RISK");
+    expect(verdictOf("cursor_codex", 50)).toBe("OVERPAYING");
+  });
+
+  it("reports gaps vs official and median, and per-SKU screen for sku=all", () => {
+    const one = auditAiFloorRedline({ sku: "chatgpt_plus", quoted_price_usd: 10 });
+    expect(one.audits[0].quote_analysis).toMatchObject({ quoted_price_usd: 10, vs_official_pct: -50, vs_median_usd: 4.92 });
+    const all = auditAiFloorRedline({ quoted_price_usd: 1.2 }) as { quote_screen?: Record<string, string>; flagged_skus?: string[] };
+    expect(all.quote_screen?.ultra20x).toBe("EXPLOIT_ROLLBACK_RISK");
+    expect(all.quote_screen?.claude_api).toBe("SAFE_LEGAL_FLOOR");
+    expect(all.flagged_skus).toContain("ultra20x");
+  });
+
+  it("sanitizes bad and non-numeric inputs without throwing", () => {
+    const r = auditAiFloorRedline({ sku: "bogus", quoted_price_usd: Number.NaN, warranty_days: -5 });
+    expect(r.request).toEqual({ sku: "all", quoted_price_usd: null, warranty_days: null });
+    expect(r.input_warnings).toHaveLength(3);
+    expect(r.audits).toHaveLength(6);
+
+    const nonNum = auditAiFloorRedline({ sku: "ultra20x", quoted_price_usd: "49", warranty_days: "30" });
+    expect(nonNum.request).toEqual({ sku: "ultra20x", quoted_price_usd: null, warranty_days: null });
+    expect(nonNum.input_warnings).toEqual([
+      "quoted_price_usd must be a finite number >= 0; ignored",
+      "warranty_days must be a finite number >= 0; ignored",
+    ]);
+  });
+
+  it("leaks no @handles, bot names, links, domains or local paths (0 leaks)", () => {
+    const raw = JSON.stringify([auditAiFloorRedline({}), auditAiFloorRedline({ quoted_price_usd: 49, warranty_days: 30 }), ...SKU_IDS.map((s) => auditAiFloorRedline({ sku: s, quoted_price_usd: 1 }))]);
+    expect(raw).not.toMatch(/@[A-Za-z0-9_]{3,}/);
+    expect(raw).not.toMatch(/bot\b/i);
+    expect(raw).not.toMatch(/https?:\/\//i);
+    expect(raw).not.toMatch(/t\.me\//i);
+    expect(raw).not.toMatch(/\b[a-z0-9-]+\.(com|to|id|ai|io|vn|net|org|dev|app|me|xyz|cc)\b/i);
+    expect(raw).not.toMatch(/[A-Za-z]:\\|\/Users\/|0x[0-9a-fA-F]{40}/);
   });
 });
 

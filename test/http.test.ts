@@ -29,7 +29,7 @@ describe("MCP worker", () => {
     expect((await r.json()) as any).toMatchObject({
       name: "cf-x402-mcp",
       version: SERVICE_VERSION,
-      prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02" },
+      prices_usdc: { ci_log_sieve: "0.01", repo_sec_triage: "0.02", market_edge_feed: "0.01", web_md_distill: "0.01", llm_cost_router: "0.01", x402_endpoint_audit: "0.02", ai_floor_redline_audit: "0.01" },
     });
   });
   it("404 and 405 paths", async () => {
@@ -40,7 +40,7 @@ describe("MCP worker", () => {
     const r = await handle(new Request("https://w.test/mcp", { method: "POST", headers: HDR, body: "{" }), ENV);
     expect(r.status).toBe(400);
   });
-  it("initialize and tools/list are free and expose 6 paid tools + sample_tools with annotations (v0.4.2)", async () => {
+  it("initialize and tools/list are free and expose 7 paid tools + sample_tools with annotations (v0.4.2)", async () => {
     expect(pkg.version).toBe("0.4.2");
     expect(serverManifest.version).toBe("0.4.2");
     expect(serverManifest.description.length).toBeLessThanOrEqual(100);
@@ -51,7 +51,7 @@ describe("MCP worker", () => {
     expect(initJson.result.serverInfo).toMatchObject({ name: "cf-x402-mcp", version: "0.4.2" });
     const l = await handle(post(rpc("tools/list", {}, 2)), ENV);
     const j: any = await l.json();
-    const paidNames = ["ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "web_md_distill", "x402_endpoint_audit"];
+    const paidNames = ["ai_floor_redline_audit", "ci_log_sieve", "llm_cost_router", "market_edge_feed", "repo_sec_triage", "web_md_distill", "x402_endpoint_audit"];
     expect(j.result.tools.map((t: any) => t.name).sort()).toEqual([...paidNames, "sample_tools"].sort());
     for (const tool of j.result.tools) {
       expect(typeof tool.title).toBe("string");
@@ -77,7 +77,7 @@ describe("MCP worker", () => {
     const r = await handle(post(call("sample_tools", {})), ENV);
     expect(r.status).toBe(200);
     const j: any = await r.json();
-    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(6);
+    expect(JSON.parse(j.result.content[0].text).tools).toHaveLength(7);
   });
   it("unpaid paid-tool call yields 402 challenge with correct amount/payTo", async () => {
     const r = await handle(post(call("repo_sec_triage", { code: "eval(x)" })), ENV);
@@ -92,7 +92,7 @@ describe("MCP worker", () => {
   });
   it("sample:true is free for each paid tool", async () => {
     const mustNotFetch = (async () => { throw new Error("sample must not fetch"); }) as unknown as typeof fetch;
-    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router", "x402_endpoint_audit"]) {
+    for (const n of ["ci_log_sieve", "repo_sec_triage", "market_edge_feed", "web_md_distill", "llm_cost_router", "x402_endpoint_audit", "ai_floor_redline_audit"]) {
       const r = await handle(post(call(n, { sample: true })), ENV, mustNotFetch);
       expect(r.status, n).toBe(200);
       const j: any = await r.json();
@@ -172,7 +172,7 @@ describe("MCP worker", () => {
       expect(callsBad).toEqual([]);
     }
   });
-  it("all 7 MCP tools pass TDQS imperative-verb, zero-parenthesis, and tightened Zod schema checks", async () => {
+  it("all 8 MCP tools pass TDQS imperative-verb, zero-parenthesis, and tightened Zod schema checks", async () => {
     const l = await handle(post(rpc("tools/list", {}, 9)), ENV);
     expect(l.status).toBe(200);
     const j: any = await l.json();
@@ -183,6 +183,7 @@ describe("MCP worker", () => {
       web_md_distill: "Convert",
       llm_cost_router: "Rank",
       x402_endpoint_audit: "Audit",
+      ai_floor_redline_audit: "Evaluate",
       sample_tools: "List",
     };
     const byName = Object.fromEntries(j.result.tools.map((t: any) => [t.name, t]));
@@ -211,6 +212,7 @@ describe("MCP worker", () => {
     expect(byName.x402_endpoint_audit.inputSchema.properties.paid_path.minLength).toBe(1);
     expect(byName.web_md_distill.inputSchema.properties.url.maxLength).toBe(2048);
     expect(byName.x402_endpoint_audit.inputSchema.properties.url.maxLength).toBe(2048);
+    expect(byName.ai_floor_redline_audit.inputSchema.properties.sku.enum).toContain("ultra20x");
   });
   it("valid payment runs the tool and settles", async () => {
     const { f, calls } = facilitator(true);
@@ -269,6 +271,7 @@ describe("MCP worker", () => {
       "https://w.test/api/web-md-distill",
       "https://w.test/api/llm-cost-router",
       "https://w.test/api/x402-endpoint-audit",
+      "https://w.test/api/ai-floor-redline-audit",
     ]);
     expect(m.endpoints).toEqual({
       free: {
@@ -286,9 +289,10 @@ describe("MCP worker", () => {
         web_md_distill: "https://w.test/api/web-md-distill",
         llm_cost_router: "https://w.test/api/llm-cost-router",
         x402_endpoint_audit: "https://w.test/api/x402-endpoint-audit",
+        ai_floor_redline_audit: "https://w.test/api/ai-floor-redline-audit",
       },
     });
-    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"]]);
+    expect(m.tools.map((t: any) => [t.name, t.priceUsd, t.priceAtomic])).toEqual([["ci_log_sieve", "0.01", "10000"], ["repo_sec_triage", "0.02", "20000"], ["market_edge_feed", "0.01", "10000"], ["web_md_distill", "0.01", "10000"], ["llm_cost_router", "0.01", "10000"], ["x402_endpoint_audit", "0.02", "20000"], ["ai_floor_redline_audit", "0.01", "10000"]]);
     for (const t of m.tools) {
       expect(t.description.length).toBeGreaterThan(10);
       expect(t.sampleArguments).toEqual({ sample: true });
@@ -312,9 +316,11 @@ describe("MCP worker", () => {
       "/api/web-md-distill",
       "/api/llm-cost-router",
       "/api/x402-endpoint-audit",
+      "/api/ai-floor-redline-audit",
     ]);
     expect(rel.endpoints.free.mcp).toBe("/mcp");
     expect(rel.endpoints.paid.x402_endpoint_audit).toBe("/api/x402-endpoint-audit");
+    expect(rel.endpoints.paid.ai_floor_redline_audit).toBe("/api/ai-floor-redline-audit");
   });
   it("manifest reflects FREE_DRY_RUN", async () => {
     const m: any = await (await handle(new Request("https://w.test/.well-known/x402"), { ...ENV, FREE_DRY_RUN: "true" })).json();
@@ -364,6 +370,7 @@ describe("MCP worker", () => {
       ["/api/web-md-distill", "0.010000"],
       ["/api/llm-cost-router", "0.010000"],
       ["/api/x402-endpoint-audit", "0.020000"],
+      ["/api/ai-floor-redline-audit", "0.010000"],
     ];
     const opIds = new Set<string>();
     for (const [routePath, expectedAmount] of expectedRoutes) {
@@ -437,6 +444,27 @@ describe("MCP worker", () => {
     expect(routerJson.hybrid_80_20.savings_usd).toBeGreaterThan(0);
     expect(routerJson.market_benchmark?.anonymized).toBe(true);
 
+    const auditUnpaid = await handle(new Request("https://w.test/api/ai-floor-redline-audit", { method: "POST", body: "{}" }), ENV);
+    expect(auditUnpaid.status).toBe(402);
+    expect(((await auditUnpaid.json()) as any).accepts[0].amount).toBe("10000");
+    const auditSample = await handle(new Request("https://w.test/api/ai-floor-redline-audit?sample=true", { method: "POST" }), ENV);
+    expect(auditSample.status).toBe(200);
+    const auditSampleJson = (await auditSample.json()) as { verdict: string; anonymized: boolean };
+    expect(auditSampleJson.verdict).toBe("REDLINE_HIGH_RISK");
+    expect(auditSampleJson.anonymized).toBe(true);
+    const auditPaid = await handle(new Request("https://w.test/api/ai-floor-redline-audit", {
+      method: "POST", headers: { "X-PAYMENT": payHeader, "content-type": "application/json" }, body: JSON.stringify({ sku: "chatgpt_plus", quoted_price_usd: 25 }),
+    }), ENV, f);
+    expect(auditPaid.status).toBe(200);
+    expect(auditPaid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(((await auditPaid.json()) as { verdict: string }).verdict).toBe("OVERPAYING");
+    const floorOp: any = spec.paths["/api/ai-floor-redline-audit"].post;
+    expect(floorOp.operationId).toBe("ai_floor_redline_audit");
+    expect(floorOp["x-payment-info"]).toEqual({ price: { mode: "fixed", currency: "USD", amount: "0.010000" }, protocols: [{ x402: {} }] });
+    expect(floorOp.requestBody.content["application/json"].schema.properties.sku.enum).toContain("ultra20x");
+    expect(floorOp.requestBody.content["application/json"].schema.examples).toBeTruthy();
+    expect(spec.info["x-guidance"]).toContain("/api/ai-floor-redline-audit");
+
     const sigEnv: Env = { ...ENV, SIGNALS_JSON: JSON.stringify({ disclaimer: "sim", stats: { open_trades: 25 }, signals: [{ market: "M1", side: "YES", edge: 0.1 }, { market: "M2", side: "NO", edge: 0.5 }] }) };
     const prev = await handle(new Request("https://w.test/api/poly-signals/preview"), sigEnv);
     expect(prev.status).toBe(200);
@@ -454,6 +482,8 @@ describe("MCP worker", () => {
     expect(llmsText).toContain("web_md_distill");
     expect(llmsText).toContain("x402_endpoint_audit");
     expect(llmsText).toContain("/api/x402-endpoint-audit");
+    expect(llmsText).toContain("ai_floor_redline_audit");
+    expect(llmsText).toContain("/api/ai-floor-redline-audit");
   });
 
   it("x402_endpoint_audit enforces $0.02 402 gate, serves offline sample, validates OpenAPI schema, self-audits to 100/A, and blocks SSRF", async () => {
@@ -577,6 +607,7 @@ describe("MCP worker", () => {
         web_md_distill: "0.01",
         llm_cost_router: "0.01",
         x402_endpoint_audit: "0.02",
+        ai_floor_redline_audit: "0.01",
       },
       free_dry_run: false,
     };
@@ -603,7 +634,12 @@ describe("MCP worker", () => {
     const html = await htmlRes.text();
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain("v0.4.2");
+    expect(html).toContain("7 Paid Tools");
     expect(html).toContain("x402_endpoint_audit");
+    expect(html).toContain("ai_floor_redline_audit");
+    expect(html).toContain('data-sample-route="/api/ai-floor-redline-audit"');
+    expect(html).toContain(">Glama Connector<");
+    expect(html.match(/<article class="card">/g)).toHaveLength(7);
     expect(html).toContain("ci_log_sieve");
     expect(html).toContain("?sample=true");
     expect(html).toContain("/api/poly-signals/preview");
@@ -686,5 +722,75 @@ describe("MCP worker", () => {
     expect(mcpRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
     expect(mcpRes.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
     expect(((await mcpRes.json()) as any).error).toContain("HTTP 502");
+  });
+
+  it("MCP & REST ai_floor_redline_audit: fails closed on /settle, warns on non-numeric inputs, and exposes Glama schema + examples", async () => {
+    const unpaid = await handle(post(call("ai_floor_redline_audit", { sku: "ultra20x", quoted_price_usd: 49 })), ENV);
+    expect(unpaid.status).toBe(402);
+    expect(((await unpaid.json()) as any).accepts[0].amount).toBe("10000");
+
+    const mustNotFetch = (async () => { throw new Error("sample must not fetch"); }) as unknown as typeof fetch;
+    const free = await handle(post(call("ai_floor_redline_audit", { sample: true })), ENV, mustNotFetch);
+    expect(free.status).toBe(200);
+    const payload = JSON.parse(((await free.json()) as any).result.content[0].text);
+    expect(payload.verdict).toBe("REDLINE_HIGH_RISK");
+    expect(payload.anonymized).toBe(true);
+
+    const { f, calls } = facilitator(true);
+    const paid = await handle(post(call("ai_floor_redline_audit", { sku: "ultra20x", quoted_price_usd: 67, warranty_days: 30 }), { "PAYMENT-SIGNATURE": payHeader }), ENV, f);
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(calls.map((c) => c.split("/").pop())).toEqual(["verify", "settle"]);
+    const paidPayload = JSON.parse(((await paid.json()) as any).result.content[0].text);
+    expect(paidPayload.verdict).toBe("SAFE_LEGAL_FLOOR");
+
+    // Non-numeric REST inputs emit explicit input_warnings instead of being silently swallowed
+    const nonNumRes = await handle(
+      new Request("https://w.test/api/ai-floor-redline-audit", {
+        method: "POST",
+        headers: { "PAYMENT-SIGNATURE": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ sku: "ultra20x", quoted_price_usd: "49", warranty_days: "30" }),
+      }),
+      ENV,
+      facilitator(true).f,
+    );
+    expect(nonNumRes.status).toBe(200);
+    const nonNumJson = (await nonNumRes.json()) as { input_warnings: string[]; request: { quoted_price_usd: unknown } };
+    expect(nonNumJson.request.quoted_price_usd).toBeNull();
+    expect(nonNumJson.input_warnings).toHaveLength(2);
+
+    // Fail-closed /settle on /api/ai-floor-redline-audit
+    const settleFailFac = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      if (urlStr.endsWith("/verify")) return Response.json({ isValid: true });
+      return Response.json({ success: false, errorReason: "settle_rejected" });
+    }) as unknown as typeof fetch;
+    const failRes = await handle(
+      new Request("https://w.test/api/ai-floor-redline-audit", {
+        method: "POST",
+        headers: { "PAYMENT-SIGNATURE": payHeader, "content-type": "application/json" },
+        body: JSON.stringify({ sku: "ultra20x", quoted_price_usd: 67, warranty_days: 30 }),
+      }),
+      ENV,
+      settleFailFac,
+    );
+    expect(failRes.status).toBe(402);
+    expect(failRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(failRes.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    expect(((await failRes.json()) as any).error).toBe("settle_rejected");
+
+    const l: any = await (await handle(post(rpc("tools/list", {}, 3)), ENV)).json();
+    const tool = l.result.tools.find((t: any) => t.name === "ai_floor_redline_audit");
+    expect(tool.title).toBe("AI Floor-Price Redline Audit");
+    expect(tool.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    });
+    expect(tool.inputSchema.properties.sku.enum).toContain("ultra20x");
+    expect(tool.inputSchema.properties.sku.examples).toBeTruthy();
+    expect(tool.inputSchema.properties.quoted_price_usd.examples).toBeTruthy();
+    expect(tool.inputSchema.properties.warranty_days.examples).toBeTruthy();
   });
 });

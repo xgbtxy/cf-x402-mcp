@@ -270,8 +270,9 @@ export const FREE_CREDITS_PROGRAMS: readonly FreeCreditProgram[] = [
 
 export const ANONYMIZED_MARKET_BENCHMARK = {
   anonymized: true,
+  snapshot_date: "2026-12-06",
   compliance_note: "Pure research & verification consulting only — zero account sales, zero escrow, strict anti-black-card redline.",
-  sample_scope: { audited_shops: 944, direct_sources: 119, verified_quotes: 759 },
+  sample_scope: { audited_shops: 949, direct_sources: 123, verified_quotes: 759 },
   redline_usd_floor: 55.0,
   redline_rule: "Reject any <$55 30-day full-warranty 6-seat Admin Ultra 20X offer (breaches legal 50%-intro floor).",
   interactive_calculator_url: "https://xgbtxy.github.io/tokenradar/",

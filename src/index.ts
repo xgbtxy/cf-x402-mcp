@@ -23,6 +23,7 @@ const PAID_REST_ROUTES: Record<PaidTool, string> = {
   web_md_distill: "/api/web-md-distill",
   llm_cost_router: "/api/llm-cost-router",
   x402_endpoint_audit: "/api/x402-endpoint-audit",
+  ai_floor_redline_audit: "/api/ai-floor-redline-audit",
 };
 
 const API_ROUTES: Record<string, PaidTool> = {
@@ -33,6 +34,7 @@ const API_ROUTES: Record<string, PaidTool> = {
   "/api/web-md-distill": "web_md_distill",
   "/api/llm-cost-router": "llm_cost_router",
   "/api/x402-endpoint-audit": "x402_endpoint_audit",
+  "/api/ai-floor-redline-audit": "ai_floor_redline_audit",
 };
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
@@ -176,8 +178,8 @@ export function openApiSpec(origin: string, env: Env) {
     info: {
       title: "cf-x402-mcp",
       version: SERVICE_VERSION,
-      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router, x402 endpoint compliance auditor).",
-      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), POST /api/llm-cost-router ($0.01), or POST /api/x402-endpoint-audit ($0.02) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
+      description: "x402 Base-USDC Paid MCP & REST developer tools (CI log compression, security triage, market edge feed, web distill, LLM API cost router, x402 endpoint compliance auditor, AI floor-price redline audit).",
+      "x-guidance": "Call POST /api/ci-log-sieve ($0.01), POST /api/repo-sec-triage ($0.02), POST /api/market-edge-feed ($0.01), POST /api/web-md-distill ($0.01), POST /api/llm-cost-router ($0.01), POST /api/x402-endpoint-audit ($0.02), or POST /api/ai-floor-redline-audit ($0.01) using x402 Base USDC, or append ?sample=true for a free sample response. MCP clients can connect directly to POST /mcp.",
       contact: { email: env.CONTACT_EMAIL || "xgbtxy@users.noreply.github.com" },
     },
     servers: [{ url: origin }],

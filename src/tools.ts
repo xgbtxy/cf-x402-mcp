@@ -6,6 +6,7 @@ import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { distillTarget } from "./core/webDistill.js";
 import { routeLlmCost } from "./core/llmCostRouter.js";
 import { auditX402Endpoint, auditX402Sample } from "./core/x402Audit.js";
+import { auditAiFloorRedline, SKU_IDS } from "./core/aiFloorRedlineAudit.js";
 
 export const SERVICE_VERSION = "0.4.2";
 
@@ -16,6 +17,7 @@ export const PRICES = {
   web_md_distill: "0.01",
   llm_cost_router: "0.01",
   x402_endpoint_audit: "0.02",
+  ai_floor_redline_audit: "0.01",
 } as const;
 export type PaidTool = keyof typeof PRICES;
 export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
@@ -31,6 +33,8 @@ export const TOOL_DESCRIPTIONS: Record<PaidTool, string> = {
     "Rank 12 official LLM APIs by monthly token workload with cache, compression, batch, capability, and provider filters while clamping out-of-range numeric inputs, returning ranked_models, hybrid_80_20 savings, free_credits_matches, and optional market_benchmark. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
   x402_endpoint_audit:
     "Audit a public HTTPS x402 server across well-known discovery, OpenAPI spec, llms.txt, and same-origin paid_path HTTP 402 plus CORS headers while rejecting non-HTTPS, private-host, or cross-origin targets, returning score, grade, x402_version, checks, issues, and recommendations. Costs $0.02 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
+  ai_floor_redline_audit:
+    "Evaluate anonymized AI subscription and API quotes across 6 SKU categories against sanitized market floor bands, flagging below-redline risk, exploit rollback signals, and overpaying while returning vs-official gaps and a 6-point compliance checklist with zero account trading. Costs $0.01 Base USDC via x402 settled only after successful execution, or pass sample=true for a free offline preview.",
 };
 export const isPaidTool = (n: unknown): n is PaidTool => typeof n === "string" && n in PRICES;
 
@@ -94,6 +98,14 @@ export async function runPaidTool(
       },
       fetcher,
     );
+  }
+  if (tool === "ai_floor_redline_audit") {
+    if (isSample) return auditAiFloorRedline({ sku: "ultra20x", quoted_price_usd: 49, warranty_days: 30 });
+    return auditAiFloorRedline({
+      sku: args.sku,
+      quoted_price_usd: args.quoted_price_usd,
+      warranty_days: args.warranty_days,
+    });
   }
   const minEdge = typeof args.min_edge === "number" ? args.min_edge : 0;
   const limit = typeof args.limit === "number" ? args.limit : 10;
@@ -197,10 +209,22 @@ export function buildServer(env: MarketEnv, fetcher: typeof fetch = fetch): McpS
     annotations: PAID_TOOL_ANNOTATIONS,
   }, async (args) => text(await runPaidTool("x402_endpoint_audit", args, env, fetcher)));
 
+  s.registerTool("ai_floor_redline_audit", {
+    title: "AI Floor-Price Redline Audit",
+    description: TOOL_DESCRIPTIONS.ai_floor_redline_audit,
+    inputSchema: {
+      sku: z.enum([...SKU_IDS, "all"]).optional().describe("AI SKU category to audit, default all").meta({ examples: ["ultra20x", "claude_api", "all"] }),
+      quoted_price_usd: z.number().min(0).max(1_000_000).optional().describe("Seller quote in USD for the SKU quote unit").meta({ examples: [49, 67.5, 1.2] }),
+      warranty_days: z.number().int().min(0).max(3650).optional().describe("Warranty length offered in days, 0 means none").meta({ examples: [30, 0] }),
+      sample,
+    },
+    annotations: PAID_TOOL_ANNOTATIONS,
+  }, async (args) => text(await runPaidTool("ai_floor_redline_audit", args, env, fetcher)));
+
   s.registerTool("sample_tools", {
     title: "List Paid Tools & Free Samples",
     description:
-      "List all 6 paid tools with their Base USDC prices, free sample=true preview payloads, and x402 payment header instructions without making external network calls. Always free with no payment required and zero side effects.",
+      "List all 7 paid tools with their Base USDC prices, free sample=true preview payloads, and x402 payment header instructions without making external network calls. Always free with no payment required and zero side effects.",
     inputSchema: {},
     annotations: LOCAL_DISCOVERY_ANNOTATIONS,
   }, async () => text({

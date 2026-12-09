@@ -10,6 +10,7 @@ const TOOL_API_PATHS: Record<PaidTool, string> = {
   web_md_distill: "/api/web-md-distill",
   llm_cost_router: "/api/llm-cost-router",
   x402_endpoint_audit: "/api/x402-endpoint-audit",
+  ai_floor_redline_audit: "/api/ai-floor-redline-audit",
 };
 
 /**
@@ -315,6 +316,7 @@ export function renderPlaygroundHtml(origin: string, env: X402Env): string {
       <div class="quick-bar">
         <button type="button" class="btn btn-secondary" id="btn-preview">Preview Live Quant Signal ($0)</button>
         <button type="button" class="btn btn-primary" data-sample-route="/api/x402-endpoint-audit" data-tool="x402_endpoint_audit">Try x402 Endpoint Audit Sample ($0)</button>
+        <button type="button" class="btn btn-primary" data-sample-route="/api/ai-floor-redline-audit" data-tool="ai_floor_redline_audit">Try AI Floor Redline Audit Sample ($0)</button>
         <button type="button" class="btn btn-ghost" data-probe-route="/api/x402-endpoint-audit" data-tool="x402_endpoint_audit">Inspect Live 402 Challenge</button>
       </div>
       <div class="links-row">
@@ -384,7 +386,7 @@ export function renderPlaygroundHtml(origin: string, env: X402Env): string {
     </section>
 
     <footer>
-      <span>payTo: ${escapeHtml(payTo)} · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/cf-x402-mcp" rel="noopener">Glama MCP Connector</a></span>
+      <span>payTo: ${escapeHtml(payTo)} · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/cf-x402-mcp" rel="noopener">Glama Connector</a></span>
       <span>JSON API clients requesting Accept: application/json receive the compact status payload at GET / and GET /health.</span>
     </footer>
   </div>

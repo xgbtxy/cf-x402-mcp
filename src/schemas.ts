@@ -153,6 +153,33 @@ export const API_SCHEMAS: Record<PaidTool, ToolSchemaPair> = {
       required: ["url", "score", "grade", "checks", "issues", "recommendations"],
     },
   },
+  ai_floor_redline_audit: {
+    req: {
+      type: "object",
+      properties: {
+        sku: { type: "string", enum: ["ultra20x", "claude_api", "gemini_pro", "chatgpt_plus", "veo_flow", "cursor_codex", "all"], examples: ["ultra20x", "claude_api", "all"], description: "AI SKU category to audit (default all)" },
+        quoted_price_usd: { type: "number", minimum: 0, maximum: 1000000, examples: [49, 67.5, 1.2], description: "Seller quote in USD for the SKU's quote unit" },
+        warranty_days: { type: "integer", minimum: 0, maximum: 3650, examples: [30, 0], description: "Warranty length offered, in days (0 = none)" },
+      },
+      examples: [{ sku: "ultra20x", quoted_price_usd: 49, warranty_days: 30 }],
+    },
+    res: {
+      type: "object",
+      properties: {
+        schema_version: { type: "string" },
+        anonymized: { type: "boolean" },
+        baseline: { type: "object" },
+        request: { type: "object" },
+        input_warnings: { type: "array", items: { type: "string" } },
+        audits: { type: "array", items: { type: "object" } },
+        verdict: { type: "string", enum: ["SAFE_LEGAL_FLOOR", "FAIR_MARKET", "OVERPAYING", "REDLINE_HIGH_RISK", "EXPLOIT_ROLLBACK_RISK"] },
+        verdict_set: { type: "array", items: { type: "string" } },
+        compliance_checklist: { type: "array", items: { type: "string" } },
+        disclaimer: { type: "string" },
+      },
+      required: ["schema_version", "anonymized", "baseline", "audits", "compliance_checklist", "disclaimer"],
+    },
+  },
 };
 
 export const TOOL_BAZAAR_EXAMPLES: Record<PaidTool, ToolBazaarExample> = {
@@ -218,6 +245,18 @@ export const TOOL_BAZAAR_EXAMPLES: Record<PaidTool, ToolBazaarExample> = {
       checks: [{ id: "well_known_x402", status: "pass", points: 30 }],
       issues: [],
       recommendations: [],
+    },
+  },
+  ai_floor_redline_audit: {
+    input: { sku: "ultra20x", quoted_price_usd: 49, warranty_days: 30 },
+    output: {
+      schema_version: "1",
+      anonymized: true,
+      baseline: { snapshot_date: "2026-12-06", audited_listings: 949, direct_supply_sources: 123, price_points: 759, anonymized: true },
+      audits: [{ sku: "ultra20x", verdict: "REDLINE_HIGH_RISK" }],
+      verdict: "REDLINE_HIGH_RISK",
+      compliance_checklist: ["1. Price sanity: compare the quote with public list price."],
+      disclaimer: "Statistical price intelligence only.",
     },
   },
 };

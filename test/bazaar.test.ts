@@ -37,6 +37,7 @@ describe("x402 Bazaar v2 extension & Glama manifest", () => {
       ["/api/web-md-distill", "web_md_distill"],
       ["/api/llm-cost-router", "llm_cost_router"],
       ["/api/x402-endpoint-audit", "x402_endpoint_audit"],
+      ["/api/ai-floor-redline-audit", "ai_floor_redline_audit"],
     ];
 
     for (const [routePath, tool] of restRoutes) {
@@ -152,7 +153,7 @@ describe("x402 Bazaar v2 extension & Glama manifest", () => {
     expect(facCalls.map((u) => u.split("/").pop())).toEqual(["verify", "settle"]);
   });
 
-  it("keeps worst-case production PAYMENT-REQUIRED headers (< 6144 B) across all 6 tools on http & mcp with max BASE_BUILDER_CODE", async () => {
+  it("keeps worst-case production PAYMENT-REQUIRED headers (< 6144 B) across all 7 tools on http & mcp with max BASE_BUILDER_CODE", async () => {
     const prodOrigin = "https://cf-x402-mcp.yan8925298.workers.dev";
     const prodEnv: Env = { ...ENV, BASE_BUILDER_CODE: "bc_" + "a".repeat(29) };
     const restMap: Record<PaidTool, string> = {
@@ -162,6 +163,7 @@ describe("x402 Bazaar v2 extension & Glama manifest", () => {
       web_md_distill: "/api/web-md-distill",
       llm_cost_router: "/api/llm-cost-router",
       x402_endpoint_audit: "/api/x402-endpoint-audit",
+      ai_floor_redline_audit: "/api/ai-floor-redline-audit",
     };
 
     for (const tool of Object.keys(PRICES) as PaidTool[]) {
