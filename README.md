@@ -16,6 +16,7 @@ Stateless Streamable-HTTP MCP server (`POST /mcp`) and REST API (`POST /api/*`) 
 - **x402scan Directory**: `https://www.x402scan.com/server/9b24c611-587b-49f1-940c-c8c93b4b8bec`
 - **Official MCP Registry**: `io.github.xgbtxy/cf-x402-mcp` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=cf-x402-mcp`)
 - **Free 1-Signal Preview**: `GET https://cf-x402-mcp.yan8925298.workers.dev/api/poly-signals/preview`
+- **Open Agentic Web (MVP Profile 0.3)**: `https://cf-x402-mcp.yan8925298.workers.dev/agentic-web` (`/agent-manifest.json`, `/cf_x402_agentware_mesh.network.json`, `/links.json`, `/bridge/action-bridge.html`)
 
 ## Quick Try (`curl` & MCP Client)
 ```bash

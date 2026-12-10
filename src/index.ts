@@ -13,6 +13,19 @@ import {
 } from "./erc8021.js";
 import { loadSignals, queryEdge, type MarketEnv } from "./core/marketEdge.js";
 import { prefersHtml, renderPlaygroundHtml } from "./playground.js";
+import {
+  actionBridgeHtml,
+  agentManifest,
+  agentMcpMetadata,
+  agentNetwork,
+  bridgeManifest,
+  nsDeployLinkMetadata,
+  peerLinks,
+  renderAgenticWebHtml,
+  siteActionsModule,
+  WWAW_NETWORK_NAME,
+  WWAW_PROFILE,
+} from "./wwaw.js";
 
 const reqPathPreview = (p: string) => p === "/api/poly-signals/preview";
 
@@ -125,6 +138,14 @@ export function discoveryManifest(env: Env, origin?: string) {
       endpoint: full(PAID_REST_ROUTES[name]),
       sampleArguments: { sample: true },
     })),
+    agenticWeb: {
+      profile: WWAW_PROFILE,
+      runtime: full("/agentic-web"),
+      agentManifest: full("/agent-manifest.json"),
+      agentNetwork: full(`/${WWAW_NETWORK_NAME}.network.json`),
+      links: full("/links.json"),
+      actionBridge: full("/bridge/action-bridge.html"),
+    },
     apifyMcpActors: {
       apifyMcpGateway: "https://mcp.apify.com?tools=xgbtxy/agent-docs-distiller,xgbtxy/x402-endpoint-auditor",
       x402PrepaidTokenEndpoint: "https://agi.apify.com/protocols/x402/prepaid-tokens",
@@ -269,6 +290,36 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
     );
   }
   if (url.pathname === "/.well-known/x402") return Response.json(discoveryManifest(env, url.origin));
+  if (url.pathname === "/agent-manifest.json" || url.pathname === "/.well-known/agent-manifest.json") {
+    return Response.json(agentManifest(url.origin));
+  }
+  if (url.pathname === `/${WWAW_NETWORK_NAME}.network.json`) {
+    return Response.json(agentNetwork(url.origin));
+  }
+  if (url.pathname === "/links.json") return Response.json(peerLinks(url.origin));
+  if (url.pathname === "/agent-mcp.json" || url.pathname === "/.well-known/nsdeploy-agent.json") {
+    return Response.json(agentMcpMetadata(url.origin));
+  }
+  if (url.pathname === "/.well-known/nsdeploy.json") return Response.json(nsDeployLinkMetadata());
+  if (url.pathname === "/bridge/agent-manifest.json") return Response.json(bridgeManifest());
+  if (url.pathname === "/site-actions.js" || url.pathname === "/bridge/bridge-actions.js") {
+    return new Response(siteActionsModule(url.origin), {
+      status: 200,
+      headers: { "content-type": "application/javascript; charset=utf-8" },
+    });
+  }
+  if (url.pathname === "/bridge/action-bridge.html") {
+    return new Response(actionBridgeHtml(), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+  if (url.pathname === "/agentic-web") {
+    return new Response(renderAgenticWebHtml(url.origin), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
   if (url.pathname === "/openapi.json") return Response.json(openApiSpec(url.origin, env));
   if (url.pathname === "/llms.txt") {
     const lines = [
@@ -277,6 +328,9 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
       "> Pay-per-call MCP and REST developer tools settled in USDC on Base (eip155:8453) via x402 v2.",
       "",
       `- Interactive Playground (HTML via Accept: text/html): ${url.origin}/`,
+      `- Open Agentic Web Runtime (MVP Profile 0.3): ${url.origin}/agentic-web`,
+      `- Agent-Site Manifest (Profile 0.3): ${url.origin}/agent-manifest.json`,
+      `- Portable Network Definition: ${url.origin}/${WWAW_NETWORK_NAME}.network.json`,
       `- MCP Endpoint (Streamable HTTP): ${url.origin}/mcp`,
       `- Discovery Manifest: ${url.origin}/.well-known/x402`,
       `- OpenAPI 3.1 Spec: ${url.origin}/openapi.json`,

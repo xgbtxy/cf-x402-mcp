@@ -321,6 +321,8 @@ export function renderPlaygroundHtml(origin: string, env: X402Env): string {
       </div>
       <div class="links-row">
         <span>MCP: <a href="/mcp">/mcp</a></span>
+        <span>Agentic Web (Profile 0.3): <a href="/agentic-web">/agentic-web</a></span>
+        <span>Agent Manifest: <a href="/agent-manifest.json">/agent-manifest.json</a></span>
         <span>Manifest: <a href="/.well-known/x402">/.well-known/x402</a></span>
         <span>OpenAPI 3.1: <a href="/openapi.json">/openapi.json</a></span>
         <span>Agent Doc: <a href="/llms.txt">/llms.txt</a></span>
