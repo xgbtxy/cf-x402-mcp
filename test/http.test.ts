@@ -793,4 +793,95 @@ describe("MCP worker", () => {
     expect(tool.inputSchema.properties.quoted_price_usd.examples).toBeTruthy();
     expect(tool.inputSchema.properties.warranty_days.examples).toBeTruthy();
   });
+
+  it("supports @x402/mcp _meta['x402/payment'] (object & base64) and emits result._meta['x402/payment-response']", async () => {
+    const paymentObj = { x402Version: 2, payload: { sig: "0xmcp" } };
+
+    // 1) Object _meta["x402/payment"] without HTTP payment header
+    const { f: f1, calls: c1 } = facilitator(true);
+    const resObj = await handle(
+      post({
+        jsonrpc: "2.0",
+        id: 41,
+        method: "tools/call",
+        params: {
+          name: "ci_log_sieve",
+          arguments: { log: "##[group]Build\nerror TS2304: x\n##[error]Process completed with exit code 2." },
+          _meta: { "x402/payment": paymentObj },
+        },
+      }),
+      ENV,
+      f1,
+    );
+    expect(resObj.status).toBe(200);
+    expect(c1.map((u) => u.split("/").pop())).toEqual(["verify", "settle"]);
+    expect(JSON.parse(atob(resObj.headers.get("PAYMENT-RESPONSE")!)).transaction).toBe("0xabc");
+    const jsonObj: any = await resObj.json();
+    expect(jsonObj.result._meta["x402/payment-response"]).toEqual({ success: true, transaction: "0xabc" });
+    expect(JSON.parse(jsonObj.result.content[0].text).failing_steps).toEqual(["Build"]);
+
+    // 2) Base64 _meta["x402/payment"] without HTTP payment header
+    const { f: f2, calls: c2 } = facilitator(true);
+    const resB64 = await handle(
+      post({
+        jsonrpc: "2.0",
+        id: 42,
+        method: "tools/call",
+        params: {
+          name: "ci_log_sieve",
+          arguments: { log: "error x" },
+          _meta: { "x402/payment": payHeader },
+        },
+      }),
+      ENV,
+      f2,
+    );
+    expect(resB64.status).toBe(200);
+    expect(c2.map((u) => u.split("/").pop())).toEqual(["verify", "settle"]);
+    expect(((await resB64.json()) as any).result._meta["x402/payment-response"]).toEqual({ success: true, transaction: "0xabc" });
+
+    // 3) HTTP header PAYMENT-SIGNATURE also injects result._meta["x402/payment-response"]
+    const { f: f3 } = facilitator(true);
+    const resHdr = await handle(post(call("ci_log_sieve", { log: "error y" }), { "PAYMENT-SIGNATURE": payHeader }), ENV, f3);
+    expect(resHdr.status).toBe(200);
+    expect(((await resHdr.json()) as any).result._meta["x402/payment-response"]).toEqual({ success: true, transaction: "0xabc" });
+
+    // 4) Malformed _meta["x402/payment"] fails closed with 402 and never calls facilitator
+    const { f: fBad, calls: cBad } = facilitator(true);
+    const badMeta = await handle(
+      post({
+        jsonrpc: "2.0",
+        id: 43,
+        method: "tools/call",
+        params: {
+          name: "ci_log_sieve",
+          arguments: { log: "error z" },
+          _meta: { "x402/payment": "%%%not-base64%%%" },
+        },
+      }),
+      ENV,
+      fBad,
+    );
+    expect(badMeta.status).toBe(402);
+    expect(cBad).toEqual([]);
+
+    // 5) SSRF / tool error with _meta["x402/payment"] never settles
+    const { f: fSsrf, calls: cSsrf } = facilitator(true);
+    const ssrfMeta = await handle(
+      post({
+        jsonrpc: "2.0",
+        id: 44,
+        method: "tools/call",
+        params: {
+          name: "x402_endpoint_audit",
+          arguments: { url: "https://169.254.169.254/latest/meta-data" },
+          _meta: { "x402/payment": paymentObj },
+        },
+      }),
+      ENV,
+      fSsrf,
+    );
+    expect(ssrfMeta.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    expect(cSsrf.map((u) => u.split("/").pop())).toEqual(["verify"]);
+  });
 });

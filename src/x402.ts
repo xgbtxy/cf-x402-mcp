@@ -68,7 +68,7 @@ export function encodeUtf8Base64(text: string): string {
 export function decodeUtf8Base64(b64: string): string {
   const bin = atob(b64);
   const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
 export interface ResourceServiceMetadata {
@@ -121,6 +121,21 @@ export function readPaymentHeader(headers: Headers): unknown | null {
   }
 }
 
+export function parseMcpPaymentMeta(metaValue: unknown): unknown | null {
+  if (metaValue && typeof metaValue === "object" && !Array.isArray(metaValue)) {
+    return metaValue;
+  }
+  if (typeof metaValue === "string" && metaValue.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(decodeUtf8Base64(metaValue.trim()));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export type SettleOutcome =
   | { ok: true; receipt: Record<string, unknown> }
   | { ok: false; error: string };
@@ -132,8 +147,10 @@ export async function verifyPayment(
   headers: Headers,
   req: PaymentRequirements,
   fetcher: typeof fetch = fetch,
+  mcpPaymentMeta?: unknown,
 ): Promise<VerifyResult> {
-  const payload = readPaymentHeader(headers);
+  const hasHttpHeader = headers.get("PAYMENT-SIGNATURE") !== null || headers.get("X-PAYMENT") !== null;
+  const payload = hasHttpHeader ? readPaymentHeader(headers) : parseMcpPaymentMeta(mcpPaymentMeta);
   if (!payload) return { ok: false, error: "missing or malformed payment header" };
   const expectedBuilderCode = resolveBuilderCode(env.BASE_BUILDER_CODE).code;
   const echoCheck = validateClientBuilderCodeEcho(payload, expectedBuilderCode);

@@ -52,13 +52,21 @@ const API_ROUTES: Record<string, PaidTool> = {
 
 export type Env = X402Env & MarketEnv & { CONTACT_EMAIL?: string };
 
-interface RpcCall { id?: unknown; method?: string; params?: { name?: string; arguments?: { sample?: unknown } } }
+interface RpcCall {
+  id?: unknown;
+  method?: string;
+  params?: { name?: string; arguments?: { sample?: unknown }; _meta?: Record<string, unknown> };
+}
 
 const hasRpcRequestId = (id: unknown): boolean =>
   typeof id === "string" || (typeof id === "number" && Number.isInteger(id));
 
-/** Returns the paid tool name a request would invoke, or null if free. */
-function paidToolOf(body: unknown): keyof typeof PRICES | null {
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Returns the paid tool name, JSON-RPC id, and optional MCP `_meta["x402/payment"]` for a request, or null if free. */
+function paidCallOf(body: unknown): { id: string | number; tool: keyof typeof PRICES; mcpPaymentMeta?: unknown } | null {
   const calls: RpcCall[] = Array.isArray(body) ? body : [body as RpcCall];
   for (const c of calls) {
     if (
@@ -69,7 +77,13 @@ function paidToolOf(body: unknown): keyof typeof PRICES | null {
       isPaidTool(c.params?.name) &&
       c.params?.arguments?.sample !== true
     ) {
-      return c.params!.name as keyof typeof PRICES;
+      const meta = isPlainRecord(c.params?._meta) ? c.params._meta : undefined;
+      const hasMcpPayment = meta !== undefined && Object.prototype.hasOwnProperty.call(meta, "x402/payment");
+      return {
+        id: c.id as string | number,
+        tool: c.params!.name as keyof typeof PRICES,
+        ...(hasMcpPayment ? { mcpPaymentMeta: meta["x402/payment"] } : {}),
+      };
     }
   }
   return null;
@@ -214,6 +228,7 @@ interface PendingSettlement {
   builderCode?: string;
   extraExtensions?: Record<string, unknown>;
   resourceMetadata?: ResourceServiceMetadata;
+  mcpCallId?: string | number;
 }
 
 async function gatePayment(
@@ -222,16 +237,18 @@ async function gatePayment(
   tool: PaidTool,
   fetcher: typeof fetch,
   transport: "http" | "mcp",
+  hasMcpPayment = false,
+  mcpPaymentMeta?: unknown,
 ): Promise<{ blocked: Response } | { settlement: PendingSettlement | null }> {
   if (isFreeDryRun(env)) return { settlement: null };
   const req = buildRequirements(env, PRICES[tool], request.url, `cf-x402-mcp tool ${tool}`);
   const builderCode = resolveBuilderCode(env.BASE_BUILDER_CODE).code;
   const bazaar = { [BAZAAR_EXTENSION_KEY]: declareBazaarExtension(tool, transport) };
   const resourceMeta = buildResourceServiceMetadata(request.url);
-  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT")) {
+  if (!request.headers.get("PAYMENT-SIGNATURE") && !request.headers.get("X-PAYMENT") && !hasMcpPayment) {
     return { blocked: paymentRequiredResponse(req, "payment required", builderCode, bazaar, resourceMeta) };
   }
-  const v = await verifyPayment(env, request.headers, req, fetcher);
+  const v = await verifyPayment(env, request.headers, req, fetcher, mcpPaymentMeta);
   if (!v.ok) return { blocked: paymentRequiredResponse(req, v.error, builderCode, bazaar, resourceMeta) };
   return { settlement: { run: v.settle, req, builderCode, extraExtensions: bazaar, resourceMetadata: resourceMeta } };
 }
@@ -259,7 +276,35 @@ async function mcpResponseSucceeded(res: Response): Promise<boolean> {
   }
 }
 
-async function attachSettlement(res: Response, settlement: PendingSettlement | null): Promise<Response> {
+function injectMcpPaymentReceipt(
+  item: unknown,
+  receipt: Record<string, unknown>,
+  targetCallId?: string | number,
+): unknown {
+  if (!isPlainRecord(item) || ("error" in item && item.error) || !isPlainRecord(item.result)) {
+    return item;
+  }
+  if (targetCallId !== undefined && item.id !== targetCallId) {
+    return item;
+  }
+  const existingMeta = isPlainRecord(item.result._meta) ? item.result._meta : {};
+  return {
+    ...item,
+    result: {
+      ...item.result,
+      _meta: {
+        ...existingMeta,
+        "x402/payment-response": receipt,
+      },
+    },
+  };
+}
+
+async function attachSettlement(
+  res: Response,
+  settlement: PendingSettlement | null,
+  isMcp = false,
+): Promise<Response> {
   if (!settlement) return res;
   const settled = await settlement.run();
   if (!settled.ok) {
@@ -273,7 +318,20 @@ async function attachSettlement(res: Response, settlement: PendingSettlement | n
   }
   const h = new Headers(res.headers);
   h.set("PAYMENT-RESPONSE", encodeUtf8Base64(JSON.stringify(settled.receipt)));
-  return new Response(res.body, { status: res.status, headers: h });
+  if (isMcp && (h.get("content-type") || "").includes("application/json")) {
+    const rawBody = await res.text();
+    try {
+      const parsed: unknown = JSON.parse(rawBody);
+      const updated = Array.isArray(parsed)
+        ? parsed.map((item) => injectMcpPaymentReceipt(item, settled.receipt, settlement.mcpCallId))
+        : injectMcpPaymentReceipt(parsed, settled.receipt, settlement.mcpCallId);
+      h.delete("content-length");
+      return new Response(JSON.stringify(updated), { status: res.status, statusText: res.statusText, headers: h });
+    } catch {
+      return new Response(rawBody, { status: res.status, statusText: res.statusText, headers: h });
+    }
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
 export async function handle(request: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
@@ -420,9 +478,18 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   }
 
   let settlement: PendingSettlement | null = null;
-  const tool = paidToolOf(parsed);
-  if (tool) {
-    const gate = await gatePayment(request, env, tool, fetcher, "mcp");
+  const paidCall = paidCallOf(parsed);
+  if (paidCall) {
+    const hasMcpPayment = Object.prototype.hasOwnProperty.call(paidCall, "mcpPaymentMeta");
+    const gate = await gatePayment(
+      request,
+      env,
+      paidCall.tool,
+      fetcher,
+      "mcp",
+      hasMcpPayment,
+      paidCall.mcpPaymentMeta,
+    );
     if ("blocked" in gate) return gate.blocked;
     if (Array.isArray(parsed) && parsed.length > 1) {
       return Response.json(
@@ -434,7 +501,7 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
         { status: 400 },
       );
     }
-    settlement = gate.settlement;
+    settlement = gate.settlement ? { ...gate.settlement, mcpCallId: paidCall.id } : null;
   }
 
   const server = buildServer(env, fetcher);
@@ -442,7 +509,7 @@ async function route(request: Request, env: Env, fetcher: typeof fetch): Promise
   await server.connect(transport);
   const res = await transport.handleRequest(request);
   const shouldSettle = settlement && (await mcpResponseSucceeded(res)) ? settlement : null;
-  return attachSettlement(res, shouldSettle);
+  return attachSettlement(res, shouldSettle, true);
 }
 
 export default { fetch: (req: Request, env: Env) => handle(req, env) };
