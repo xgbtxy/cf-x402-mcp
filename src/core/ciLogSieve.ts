@@ -46,6 +46,15 @@ function parseLogLine(raw: string) {
   return { text: clean.replace(TS_PREFIX, ""), scope: "", step: "" };
 }
 
+// Reporter labels and successful test titles can themselves contain error keywords.
+function isTestReporterNoise(line: string): boolean {
+  const text = line.trim();
+  return text === "✖ failing tests:"
+    || /^✔ .+ \(\d+(?:\.\d+)?ms\)\s*$/.test(text)
+    || /^test result: ok\. \d+ passed; 0 failed; \d+ ignored; \d+ measured; \d+ filtered out;(?: finished in [\d.]+s)?\s*$/.test(text)
+    || /^(?:Passed|Skipped)!\s*-\s*Failed:\s*0,\s*Passed:\s*\d+,\s*Skipped:\s*\d+,\s*Total:\s*\d+(?:,\s*Duration:.*)?\s*$/.test(text);
+}
+
 export function sieveCiLog(raw: string, maxErrors = 10): CiLogResult {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const total = lines.length;
@@ -63,6 +72,7 @@ export function sieveCiLog(raw: string, maxErrors = 10): CiLogResult {
       currentGroup = "";
       currentScope = scope;
     }
+    if (isTestReporterNoise(l)) continue;
     const g = GROUP_RE.exec(l);
     if (g) currentGroup = g[1].trim();
     const label = step || currentGroup;
@@ -88,7 +98,7 @@ export function sieveCiLog(raw: string, maxErrors = 10): CiLogResult {
       i = j - 1;
       continue;
     }
-    if (ERROR_RE.test(l) && l.trim()) {
+    if (ERROR_RE.test(l)) {
       const text = l.replace(/^##\[error\]/, "").trim().slice(0, 300);
       const key = text.replace(/\d+/g, "#");
       const e = errMap.get(key);
