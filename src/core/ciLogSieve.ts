@@ -30,29 +30,57 @@ const HINTS: [RegExp, string][] = [
   [/exit code 1\b/i, "Step exited non-zero: inspect the first error above it; later errors are usually cascades."],
 ];
 
+// gh run view --log and --log-failed prepend job and step columns.
+const GH_COLUMNS = /^([^\t]+)\t([^\t]+)\t/;
+
+function parseLogLine(raw: string) {
+  const clean = raw.replace(ANSI, "");
+  const columns = !TS_PREFIX.test(clean) && GH_COLUMNS.exec(clean);
+  if (columns) {
+    const payload = clean.slice(columns[0].length);
+    if (TS_PREFIX.test(payload)) {
+      const step = columns[2].trim();
+      return { text: payload.replace(TS_PREFIX, ""), scope: columns[0], step: step === "UNKNOWN STEP" ? "" : step };
+    }
+  }
+  return { text: clean.replace(TS_PREFIX, ""), scope: "", step: "" };
+}
+
 export function sieveCiLog(raw: string, maxErrors = 10): CiLogResult {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n").map((l) => l.replace(ANSI, "").replace(TS_PREFIX, ""));
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const total = lines.length;
   const errMap = new Map<string, { line: number; text: string; count: number }>();
   const failingSteps: string[] = [];
   const failingTests: string[] = [];
   const traces = new Map<string, { first_line: number; frames: string[]; count: number }>();
   let currentGroup = "";
+  let currentScope = "";
   let kept = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
+    const { text: l, scope, step } = parseLogLine(lines[i]);
+    if (scope !== currentScope) {
+      currentGroup = "";
+      currentScope = scope;
+    }
     const g = GROUP_RE.exec(l);
     if (g) currentGroup = g[1].trim();
-    const step = STEP_RE.exec(l);
-    if (step && currentGroup && !failingSteps.includes(currentGroup)) failingSteps.push(currentGroup);
+    const label = step || currentGroup;
+    if ((STEP_RE.test(l) || (scope && l.startsWith("##[error]"))) && label && !failingSteps.includes(label)) {
+      failingSteps.push(label);
+    }
     const t = TEST_FAIL_RE.exec(l);
     if (t && !failingTests.includes(t[1])) failingTests.push(t[1]);
 
     if (FRAME_RE.test(l)) {
-      const frames: string[] = [];
-      let j = i;
-      while (j < lines.length && FRAME_RE.test(lines[j])) frames.push(lines[j].trim()), j++;
+      const frames = [l.trim()];
+      let j = i + 1;
+      while (j < lines.length) {
+        const next = parseLogLine(lines[j]);
+        if (next.scope !== scope || !FRAME_RE.test(next.text)) break;
+        frames.push(next.text.trim());
+        j++;
+      }
       const key = frames.join("|");
       const ex = traces.get(key);
       if (ex) ex.count++;
