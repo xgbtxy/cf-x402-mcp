@@ -66,6 +66,16 @@ export function distillHtmlToMarkdown(html: string, url: string | null = null, m
     .replace(/<(p|div|section|br|tr)[^>]*>/gi, "\n")
     .replace(/<\/(p|div|section|tr|table|ul|ol)>/gi, "\n")
     .replace(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi, (_, inner) => `| ${stripTags(inner)} `)
+    // Keep adjacent terms separate even when the HTML has no whitespace.
+    // Indent continuation lines so extra paragraphs belong to the definition.
+    .replace(/<(dt|dd)(?:\s[^>]*)?>([\s\S]*?)(?:<\/\1\s*>\s*|(?=<(?:dt|dd|\/dl)(?:\s[^>]*)?>))/gi,
+      (_, tag, inner) => {
+        const text = inner.trim();
+        if (!text) return "";
+        if (tag.toLowerCase() === "dt") return "\n\n" + text.replace(/\s+/g, " ");
+        return "\n:   " + text.replace(/\n(?=[^\n])/g, "\n    ");
+      })
+    .replace(/<\/?dl(?:\s[^>]*)?>/gi, "\n\n")
     .replace(/<[^>]+>/g, " ");
 
   const markdown = decodeEntities(body)
